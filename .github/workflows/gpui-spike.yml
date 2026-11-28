@@ -1,0 +1,135 @@
+name: gpui-spike
+
+# Feasibility spike only. Scoped to one throwaway branch: never tag/main.
+on:
+  push:
+    branches: [omos/gpui-spike]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  # Two independent X11 passes on an isolated Xvfb display:
+  #   1. --smoke: the app's own callback chain, its real exit code, backend pinned to x11.
+  #   2. check-x11.sh: screenshots of the normal window only; the app's markers are ignored.
+  # The job passes only if both do. Xvfb is the only display; no rendering-hardware claim.
+  linux-x11-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install X11/Wayland build+runtime libraries and X11 test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config xvfb xauth xdotool imagemagick \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libfontconfig1-dev libfreetype-dev libdbus-1-dev fonts-dejavu-core \
+            libvulkan1 mesa-vulkan-drivers libegl1 libgl1 libgl1-mesa-dri libgles2
+
+      - uses: dtolnay/rust-toolchain@1.98.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/gpui -> target
+
+      - name: Build spike crate
+        run: cargo build --locked --manifest-path spikes/gpui/Cargo.toml
+
+      # Callback/release smoke, not a presentation check: the app runs its own
+      # release chain, prints the x11 marker and exits 0 on its own. Wayland is
+      # unset so a Wayland/headless run cannot satisfy the grep; the independent
+      # pixel step below is the on-screen X11 evidence.
+      - name: Callback smoke (real exit code, backend=x11 only)
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            ./spikes/gpui/target/debug/oxeye-gpui-spike --smoke 2>&1 | tee smoke.log
+          if grep -q '^GPUI_SMOKE_FAIL' smoke.log; then
+            echo "smoke reported GPUI_SMOKE_FAIL" >&2
+            exit 1
+          fi
+          grep -E '^GPUI_SMOKE_OK backend=x11( |$)' smoke.log
+
+      # Independent pixels: normal window, exact-title window id, screenshots of
+      # that window only, tile colors present, Space, colors gone, placeholder
+      # stable. Killing the app for this test is not counted as a smoke pass.
+      - name: Independent X11 pixel check (normal window + Space release)
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            bash spikes/gpui/check-x11.sh ./spikes/gpui/target/debug/oxeye-gpui-spike spike-evidence
+
+      - name: Upload X11 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpui-x11-evidence
+          path: |
+            smoke.log
+            spike-evidence/
+          if-no-files-found: ignore
+
+  # Compile+link evidence only. No window is opened, no GPU is exercised.
+  windows-build-only:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/gpui -> target
+      - name: Compile and link (no window/GPU claim)
+        run: cargo build --locked --manifest-path spikes/gpui/Cargo.toml
+
+  # Link-only evidence for both macOS architectures at deployment target 12.0,
+  # plus a link-metadata check. No GUI session is trusted for a GPU frame here.
+  macos-link-only:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spikes/gpui -> target
+          key: ${{ matrix.target }}
+      - name: Link for ${{ matrix.target }}
+        run: cargo build --locked --manifest-path spikes/gpui/Cargo.toml --target ${{ matrix.target }}
+
+      - name: Assert linked minimum OS is 12.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="spikes/gpui/target/${{ matrix.target }}/debug/oxeye-gpui-spike"
+          test -x "$BIN"
+          if ! command -v vtool >/dev/null 2>&1; then
+            echo "DEPLOYMENT_TARGET_UNVERIFIED reason=vtool_missing" >&2
+            exit 1
+          fi
+          vtool -show-build "$BIN" | tee "build-info-${{ matrix.target }}.txt"
+          grep -Eq '^[[:space:]]*minos[[:space:]]+12(\.0(\.0)?)?[[:space:]]*$' "build-info-${{ matrix.target }}.txt"
