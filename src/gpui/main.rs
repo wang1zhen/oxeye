@@ -1,9 +1,11 @@
-//! Oxeye's GPUI viewer, pass 2: one real still image.
+//! Oxeye's GPUI viewer, pass 3A: open picker and folder-order browsing.
 //!
-//! The command line (or a file drop) opens a single image. Decoding happens on
-//! a background worker; the UI keeps one request in flight and one latest
-//! pending path, and only visible tiles become `RenderImage`s. There is no
-//! picker, browsing, animation, editing or disk writing here.
+//! The command line, a file drop or the platform open dialog starts an
+//! explicit open: one background job scans the folder and decodes the image,
+//! and both land on the same latest completion. Page Up/Down move through the
+//! committed folder order without rescanning it; no step wraps. Only visible
+//! tiles become `RenderImage`s. There is no animation, editing or disk writing
+//! here.
 
 #[allow(dead_code)]
 #[path = "../model.rs"]
@@ -24,11 +26,12 @@ use std::{
 
 use gpui::{
     AnyElement, App, Bounds, Context, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Render, RenderImage, ScrollEvent,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, rgb, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathPromptOptions, Render,
+    RenderImage, ScrollEvent, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img,
+    prelude::*, px, rgb, size,
 };
 use image::RgbaImage;
-use state::{LoadGeneration, RequestId};
+use state::{FolderCursor, LoadGeneration, RequestId};
 use viewer::{TileGeometry, intersects};
 
 const TOOLBAR_H: f32 = 44.;
@@ -72,7 +75,9 @@ fn main() {
                 let focus = viewer.read(cx).focus_handle.clone();
                 window.focus(&focus, cx);
                 if let Some(path) = initial {
-                    viewer.update(cx, |viewer, cx| viewer.request_load(path, cx));
+                    viewer.update(cx, |viewer, cx| {
+                        viewer.request_load(path, RequestKind::Explicit, cx)
+                    });
                 }
                 viewer
             },
@@ -97,7 +102,7 @@ fn application() -> gpui::Application {
     );
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     compile_error!("oxeye-gpui supports Linux, macOS and Windows");
-    gpui::Application::with_platform(platform)
+    gpui::Application::with_platform(platform).with_quit_mode(gpui::QuitMode::LastWindowClosed)
 }
 
 fn backend_name(cx: &App) -> String {
@@ -127,9 +132,50 @@ struct ViewGeometry {
     dpi: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RequestKind {
+    /// CLI, drop or picker: rescan the folder and decode in one background job.
+    Explicit,
+    /// Page Up/Down: reuse the committed folder, decode only.
+    Navigation,
+}
+
+/// How a new request meets the one active request and the one pending path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Accept {
+    Start,
+    Queue,
+    Ignore,
+}
+
+fn accept_request(
+    active: Option<RequestKind>,
+    pending: Option<RequestKind>,
+    kind: RequestKind,
+) -> Accept {
+    // A later explicit open wins; navigation must not steal the folder scan
+    // that the user is waiting for.
+    if kind == RequestKind::Navigation
+        && (active == Some(RequestKind::Explicit) || pending == Some(RequestKind::Explicit))
+    {
+        return Accept::Ignore;
+    }
+    if active.is_some() {
+        Accept::Queue
+    } else {
+        Accept::Start
+    }
+}
+
 struct Request {
     id: RequestId,
     cancel: Arc<AtomicBool>,
+    kind: RequestKind,
+}
+
+struct Pending {
+    path: PathBuf,
+    kind: RequestKind,
 }
 
 /// One active load plus the latest queued path. Queueing cancels the active
@@ -137,12 +183,25 @@ struct Request {
 #[derive(Default)]
 struct Requests {
     active: Option<Request>,
-    pending: Option<PathBuf>,
+    pending: Option<Pending>,
 }
 
 impl Requests {
     fn is_active(&self) -> bool {
         self.active.is_some()
+    }
+
+    fn active_kind(&self) -> Option<RequestKind> {
+        self.active.as_ref().map(|request| request.kind)
+    }
+
+    fn pending_kind(&self) -> Option<RequestKind> {
+        self.pending.as_ref().map(|pending| pending.kind)
+    }
+
+    fn explicit_in_flight(&self) -> bool {
+        self.active_kind() == Some(RequestKind::Explicit)
+            || self.pending_kind() == Some(RequestKind::Explicit)
     }
 
     fn start(&mut self, request: Request) {
@@ -151,10 +210,10 @@ impl Requests {
         self.pending = None;
     }
 
-    fn queue(&mut self, path: PathBuf) {
+    fn queue(&mut self, pending: Pending) {
         if let Some(active) = &self.active {
             active.cancel.store(true, Ordering::Relaxed);
-            self.pending = Some(path);
+            self.pending = Some(pending);
         }
     }
 
@@ -167,26 +226,74 @@ impl Requests {
     }
 }
 
+/// A picker response, reduced before it crosses into the UI thread.
+enum PickerOutcome {
+    Selected(PathBuf),
+    Cancelled,
+    Error(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PickerAction {
+    Open(PathBuf),
+    Cancelled,
+    Feedback(String),
+    Stale,
+}
+
+/// A picker response is only used if no later open happened meanwhile.
+fn picker_action(outcome: PickerOutcome, generation: u64, current: u64) -> PickerAction {
+    if generation != current {
+        return PickerAction::Stale;
+    }
+    match outcome {
+        PickerOutcome::Selected(path) => PickerAction::Open(path),
+        PickerOutcome::Cancelled => PickerAction::Cancelled,
+        PickerOutcome::Error(error) => PickerAction::Feedback(error),
+    }
+}
+
+struct Picker {
+    generation: u64,
+}
+
 struct CachedTile {
     image: Arc<RenderImage>,
 }
 
-fn commit_completed(
+/// Folder installs with the same accepted result as the pixels.
+///
+/// Navigation mutates the committed cursor's position when it starts (fixer's
+/// contract); only explicit opens replace the folder at this boundary.
+fn commit_snapshot(
     load: &mut LoadGeneration,
     request: &Request,
+    scanned: Option<FolderCursor>,
     result: Result<state::StaticImage, String>,
-) -> bool {
-    if request.cancel.load(Ordering::Relaxed) {
-        return false;
+) -> (bool, Option<FolderCursor>) {
+    if !load.commit(request.id, &request.cancel, result) {
+        return (false, None);
     }
-    load.commit(request.id, &request.cancel, result)
+    match request.kind {
+        RequestKind::Explicit => (true, scanned),
+        RequestKind::Navigation => (true, None),
+    }
 }
 
 struct Viewer {
     load: LoadGeneration,
     requests: Requests,
+    /// Committed folder order; explicit opens replace it at completion, while
+    /// navigation moves its position when the request starts.
+    folder: Option<FolderCursor>,
     attempt: Option<String>,
-    name: Option<String>,
+    picker: Option<Picker>,
+    /// Keeps the picker future owned by the viewer; dropping it cancels the
+    /// pending prompt, and a completed one is replaced on the next open.
+    picker_task: Option<gpui::Task<()>>,
+    picker_error: Option<String>,
+    /// Bumped by every accepted open; a picker response from an older one is stale.
+    generation: u64,
     cache: HashMap<usize, CachedTile>,
     zoom: Zoom,
     pan: [f32; 2],
@@ -199,8 +306,12 @@ impl Viewer {
         Self {
             load: LoadGeneration::default(),
             requests: Requests::default(),
+            folder: None,
             attempt: None,
-            name: None,
+            picker: None,
+            picker_task: None,
+            picker_error: None,
+            generation: 0,
             cache: HashMap::new(),
             zoom: Zoom::Fit,
             pan: [0., 0.],
@@ -227,33 +338,103 @@ impl Viewer {
         })
     }
 
-    fn request_load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.attempt = Some(display_name(&path));
-        if self.requests.is_active() {
-            self.requests.queue(path);
-            cx.notify();
-            return;
+    fn position_label(&self) -> Option<String> {
+        if self.requests.explicit_in_flight() {
+            return None;
         }
-        self.start_load(path, cx);
+        self.folder.as_ref().map(|cursor| {
+            let (index, total) = cursor.position();
+            format!("{index} / {total}")
+        })
     }
 
-    fn start_load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn navigation_enabled(&self, step: isize) -> bool {
+        !self.requests.explicit_in_flight()
+            && self
+                .folder
+                .as_ref()
+                .is_some_and(|cursor| cursor.target(step).is_some())
+    }
+
+    fn navigate(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        if step == 0 || self.requests.explicit_in_flight() {
+            return;
+        }
+        let Some(folder) = self.folder.as_mut() else {
+            return;
+        };
+        let Some(path) = folder.target(step) else {
+            let (index, total) = folder.position();
+            eprintln!("GPUI_VIEWER_NAV_EDGE step={step} position={index}/{total}");
+            return;
+        };
+        // Move the attempt now so repeated Page Up/Down steps from here even
+        // before this decode finishes; a failure keeps the corrupt item selected.
+        if !folder.select(&path) {
+            return;
+        }
+        let (index, total) = folder.position();
+        eprintln!(
+            "GPUI_VIEWER_NAV step={step} index={index} total={total} name={}",
+            display_name(&path)
+        );
+        self.request_load(path, RequestKind::Navigation, cx);
+    }
+
+    fn request_load(&mut self, path: PathBuf, kind: RequestKind, cx: &mut Context<Self>) {
+        let accept = accept_request(
+            self.requests.active_kind(),
+            self.requests.pending_kind(),
+            kind,
+        );
+        if accept == Accept::Ignore {
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.picker_error = None;
+        self.attempt = Some(display_name(&path));
+        let pending = Pending { path, kind };
+        match accept {
+            Accept::Start => self.start_load(pending, cx),
+            Accept::Queue => {
+                self.requests.queue(pending);
+                cx.notify();
+            }
+            Accept::Ignore => unreachable!("ignored above"),
+        }
+    }
+
+    fn start_load(&mut self, pending: Pending, cx: &mut Context<Self>) {
         let id = self.load.begin();
         let cancel = Arc::new(AtomicBool::new(false));
+        let scan = pending.kind == RequestKind::Explicit;
         self.requests.start(Request {
             id,
             cancel: cancel.clone(),
+            kind: pending.kind,
         });
 
         let task = cx.background_spawn({
-            let path = path.clone();
+            let path = pending.path.clone();
             let cancel = cancel.clone();
-            async move { state::load_static(&path, &cancel) }
+            async move {
+                // Folder scan and decode share one background job and one
+                // completion; neither is repeated for a navigation step.
+                let folder = if scan {
+                    FolderCursor::open(&path)
+                } else {
+                    None
+                };
+                (folder, state::load_static(&path, &cancel))
+            }
         });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |viewer, cx| viewer.finish_load(id, path, result, cx))
-                .ok();
+            let (scanned, result) = task.await;
+            this.update(cx, |viewer, cx| {
+                viewer.finish_load(id, pending.path, scanned, result, cx)
+            })
+            .ok();
         })
         .detach();
         cx.notify();
@@ -263,6 +444,7 @@ impl Viewer {
         &mut self,
         id: RequestId,
         path: PathBuf,
+        scanned: Option<FolderCursor>,
         result: Result<state::StaticImage, String>,
         cx: &mut Context<Self>,
     ) {
@@ -270,26 +452,38 @@ impl Viewer {
             return;
         };
 
-        if !request.cancel.load(Ordering::Relaxed) {
-            let succeeded = result.is_ok();
-            let committed = commit_completed(&mut self.load, &request, result);
-            if committed && succeeded {
-                self.name = Some(display_name(&path));
+        let succeeded = result.is_ok();
+        let (accepted, cursor) = commit_snapshot(&mut self.load, &request, scanned, result);
+        if accepted {
+            if request.kind == RequestKind::Explicit {
+                // Unreadable sources clear browsing rather than mix folders;
+                // a corrupt but supported item still commits its folder.
+                self.folder = cursor;
+            }
+            if succeeded {
                 self.zoom = Zoom::Fit;
                 self.pan = [0., 0.];
                 self.drop_cache(cx);
                 if let Some(image) = self.load.image() {
+                    let (index, total) = self
+                        .folder
+                        .as_ref()
+                        .map(FolderCursor::position)
+                        .unwrap_or((0, 0));
                     eprintln!(
-                        "GPUI_VIEWER_LOAD name={} width={} height={} tiles={}",
-                        self.name.as_deref().unwrap_or("?"),
+                        "GPUI_VIEWER_LOAD name={} width={} height={} tiles={} index={index}/{total}",
+                        display_name(&path),
                         image.pixels.width(),
                         image.pixels.height(),
                         image.tiles.len()
                     );
                 }
-            } else if committed {
+            } else {
                 let error = self.load.error().unwrap_or("unknown error").to_owned();
-                eprintln!("GPUI_VIEWER_ERROR error={error}");
+                eprintln!(
+                    "GPUI_VIEWER_ERROR name={} error={error}",
+                    display_name(&path)
+                );
             }
         }
         cx.notify();
@@ -297,6 +491,85 @@ impl Viewer {
         if let Some(next) = self.requests.pending.take() {
             self.start_load(next, cx);
         }
+    }
+
+    fn open_picker(&mut self, cx: &mut Context<Self>) {
+        if self.picker.is_some() {
+            return;
+        }
+        self.picker_error = None;
+        let generation = self.generation;
+        self.picker = Some(Picker { generation });
+        eprintln!("GPUI_VIEWER_PICKER state=open");
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("打开图片".into()),
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let outcome = match receiver.await {
+                Ok(Ok(Some(paths))) => paths
+                    .into_iter()
+                    .next()
+                    .map(PickerOutcome::Selected)
+                    .unwrap_or(PickerOutcome::Cancelled),
+                Ok(Ok(None)) => PickerOutcome::Cancelled,
+                Ok(Err(error)) => PickerOutcome::Error(error.to_string()),
+                Err(_) => PickerOutcome::Error("文件选择器没有返回结果".into()),
+            };
+            this.update(cx, |viewer, cx| {
+                viewer.finish_picker(generation, outcome, cx)
+            })
+            .ok();
+        });
+        // Owned, not detached: dropping the viewer cancels a waiting prompt.
+        // finish_picker runs inside this poll, so the task is not dropped there.
+        self.picker_task = Some(task);
+        cx.notify();
+    }
+
+    fn finish_picker(&mut self, generation: u64, outcome: PickerOutcome, cx: &mut Context<Self>) {
+        if !self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.generation == generation)
+        {
+            return;
+        }
+        self.picker = None;
+        match picker_action(outcome, generation, self.generation) {
+            PickerAction::Open(path) => {
+                eprintln!("GPUI_VIEWER_PICKER state=selected");
+                self.request_load(path, RequestKind::Explicit, cx);
+            }
+            PickerAction::Cancelled => {
+                eprintln!("GPUI_VIEWER_PICKER state=cancelled");
+                cx.notify();
+            }
+            PickerAction::Feedback(error) => {
+                eprintln!("GPUI_VIEWER_PICKER state=error error={error}");
+                self.picker_error = Some(error);
+                cx.notify();
+            }
+            PickerAction::Stale => {
+                eprintln!("GPUI_VIEWER_PICKER state=stale");
+                cx.notify();
+            }
+        }
+    }
+
+    fn open_button(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        self.open_picker(cx);
+    }
+
+    fn previous_button(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(-1, window, cx);
+    }
+
+    fn next_button(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(1, window, cx);
     }
 
     fn drop_cache(&mut self, cx: &mut App) {
@@ -500,7 +773,19 @@ impl Viewer {
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let ch = event.keystroke.key_char.as_deref();
+        let modifiers = &event.keystroke.modifiers;
+        if (modifiers.platform || modifiers.control)
+            && !modifiers.alt
+            && !modifiers.shift
+            && key == "o"
+        {
+            window.focus(&self.focus_handle, cx);
+            self.open_picker(cx);
+            return;
+        }
         match key {
+            "pageup" => self.navigate(-1, window, cx),
+            "pagedown" => self.navigate(1, window, cx),
             "0" => self.fit_now(window, cx),
             "1" => self.actual_now(window, cx),
             "=" | "+" | "add" => self.zoom_in_key(window, cx),
@@ -535,7 +820,7 @@ impl Viewer {
 
     fn on_drop(&mut self, paths: &ExternalPaths, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = paths.paths().first() {
-            self.request_load(path.clone(), cx);
+            self.request_load(path.clone(), RequestKind::Explicit, cx);
         }
     }
 
@@ -558,6 +843,34 @@ impl Viewer {
             .hover(|style| style.bg(rgb(BUTTON_HOVER)))
             .child(label)
             .on_mouse_down(MouseButton::Left, listener)
+    }
+
+    fn nav_button(
+        id: &'static str,
+        label: &'static str,
+        enabled: bool,
+        listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let button = div()
+            .id(id)
+            .h(px(26.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .bg(rgb(if enabled { BUTTON } else { PANEL }))
+            .text_color(rgb(if enabled { TEXT } else { MUTED }))
+            .text_xs()
+            .child(label);
+        if enabled {
+            button
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(BUTTON_HOVER)))
+                .on_mouse_down(MouseButton::Left, listener)
+                .into_any_element()
+        } else {
+            button.opacity(0.5).into_any_element()
+        }
     }
 }
 
@@ -625,18 +938,21 @@ impl Render for Viewer {
             }
         }
 
-        let name = self
-            .name
-            .clone()
-            .or_else(|| self.attempt.clone())
-            .unwrap_or_else(|| "未打开图片".into());
-        let status = if self.requests.is_active() {
+        let name = self.attempt.clone().unwrap_or_else(|| "未打开图片".into());
+        let position = self.position_label();
+        let previous = self.navigation_enabled(-1);
+        let next = self.navigation_enabled(1);
+        let status = if self.picker.is_some() {
+            ("选择图片…".to_string(), ACCENT)
+        } else if self.requests.is_active() {
             (
                 format!("正在打开 {}…", self.attempt.as_deref().unwrap_or("图片")),
                 ACCENT,
             )
+        } else if let Some(error) = &self.picker_error {
+            (format!("无法打开选择器：{error}"), ERROR)
         } else if let Some(error) = self.load.error() {
-            (format!("无法打开：{error}"), ERROR)
+            (format!("无法打开：{}", brief_error(error)), ERROR)
         } else if let Some(geometry) = geometry {
             (
                 format!("{:.0}%", geometry.scale * geometry.dpi * 100.),
@@ -645,7 +961,8 @@ impl Render for Viewer {
         } else {
             ("等待打开图片".into(), MUTED)
         };
-        let hint_color = if self.load.error().is_some() && !self.requests.is_active() {
+        let failed = self.load.error().is_some() || self.picker_error.is_some();
+        let hint_color = if failed && !self.requests.is_active() {
             ERROR
         } else {
             TEXT
@@ -662,12 +979,14 @@ impl Render for Viewer {
             canvas = canvas.child(child);
         }
         if self.geometry(window).is_none() {
-            let hint = if self.requests.is_active() {
+            let hint = if self.picker.is_some() {
+                "正在等待文件选择器…".to_string()
+            } else if self.requests.is_active() {
                 "正在加载图片…".to_string()
             } else if self.load.error().is_some() {
                 "无法打开图片，请检查文件或命令行参数。".to_string()
             } else {
-                "用命令行打开一张图片：oxeye-gpui <路径>\n也可以把图片拖到窗口里。".to_string()
+                "点“打开”或按 Ctrl/Cmd+O 选择图片，也可以把图片拖到窗口里。".to_string()
             };
             canvas = canvas.child(
                 div()
@@ -718,14 +1037,39 @@ impl Render for Viewer {
                             .text_color(rgb(TEXT))
                             .child(name),
                     )
+                    .children(position.map(|position| {
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(position)
+                            .into_any_element()
+                    }))
                     .child(
                         div()
-                            .max_w(px(420.))
+                            .max_w(px(360.))
                             .truncate()
                             .text_xs()
                             .text_color(rgb(status.1))
                             .child(status.0),
                     )
+                    .child(Self::nav_button(
+                        "previous",
+                        "上一张",
+                        previous,
+                        cx.listener(Self::previous_button),
+                    ))
+                    .child(Self::nav_button(
+                        "next",
+                        "下一张",
+                        next,
+                        cx.listener(Self::next_button),
+                    ))
+                    .child(Self::toolbar_button(
+                        "open",
+                        "打开",
+                        cx.listener(Self::open_button),
+                    ))
                     .child(Self::toolbar_button(
                         "zoom-out",
                         "−",
@@ -756,6 +1100,12 @@ fn display_name(path: &Path) -> String {
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned()
+}
+
+/// Keeps the last `: ` clause so the toolbar shows the reason, not the path;
+/// the full error still reaches the log.
+fn brief_error(error: &str) -> &str {
+    error.rsplit(": ").next().unwrap_or(error)
 }
 
 /// Window points per image pixel when the whole image must fit the canvas.
@@ -891,50 +1241,186 @@ mod tests {
         requests.start(Request {
             id: a,
             cancel: a_cancel.clone(),
+            kind: RequestKind::Explicit,
         });
-        requests.queue(PathBuf::from("b.png"));
-        requests.queue(PathBuf::from("c.png"));
+        requests.queue(Pending {
+            path: PathBuf::from("b.png"),
+            kind: RequestKind::Explicit,
+        });
+        requests.queue(Pending {
+            path: PathBuf::from("c.png"),
+            kind: RequestKind::Explicit,
+        });
 
         assert!(a_cancel.load(Ordering::Relaxed));
         assert!(requests.is_active());
-        assert_eq!(requests.pending.as_deref(), Some(Path::new("c.png")));
+        assert_eq!(
+            requests.pending.as_ref().map(|pending| &pending.path),
+            Some(&PathBuf::from("c.png"))
+        );
 
         // A finishes successfully after being superseded: the shown image must
         // stay X, and B must never be started.
         let finished = requests.take_finished(a).unwrap();
-        assert!(!commit_completed(&mut load, &finished, Ok(static_image(2))));
-        assert!(!commit_completed(
-            &mut load,
-            &finished,
-            Err("a failed".into())
-        ));
+        let (accepted, _) = commit_snapshot(&mut load, &finished, None, Ok(static_image(2)));
+        assert!(!accepted);
         assert_eq!(
             load.image().unwrap().pixels.get_pixel(0, 0),
             &Rgba([1, 0, 0, 255])
         );
         assert!(load.error().is_none());
         assert!(!requests.is_active());
-        assert_eq!(requests.pending.as_deref(), Some(Path::new("c.png")));
+        assert_eq!(
+            requests.pending.as_ref().map(|pending| &pending.path),
+            Some(&PathBuf::from("c.png"))
+        );
 
         // Only the latest queued path starts; its failure also keeps X.
         let next = requests.pending.take().unwrap();
-        assert_eq!(next, PathBuf::from("c.png"));
+        assert_eq!(next.path, PathBuf::from("c.png"));
         let c = load.begin();
         requests.start(Request {
             id: c,
             cancel: Arc::new(AtomicBool::new(false)),
+            kind: RequestKind::Explicit,
         });
         let finished = requests.take_finished(c).unwrap();
-        assert!(commit_completed(
-            &mut load,
-            &finished,
-            Err("c failed".into())
-        ));
+        let (accepted, _) = commit_snapshot(&mut load, &finished, None, Err("c failed".into()));
+        assert!(accepted);
         assert_eq!(
             load.image().unwrap().pixels.get_pixel(0, 0),
             &Rgba([1, 0, 0, 255])
         );
         assert_eq!(load.error(), Some("c failed"));
+    }
+
+    #[test]
+    fn navigation_never_displaces_an_explicit_open() {
+        use Accept::*;
+        use RequestKind::*;
+        assert_eq!(accept_request(None, None, Navigation), Start);
+        assert_eq!(accept_request(Some(Navigation), None, Navigation), Queue);
+        assert_eq!(accept_request(Some(Navigation), None, Explicit), Queue);
+        assert_eq!(accept_request(Some(Explicit), None, Navigation), Ignore);
+        assert_eq!(
+            accept_request(Some(Navigation), Some(Explicit), Navigation),
+            Ignore
+        );
+        assert_eq!(
+            accept_request(Some(Explicit), Some(Navigation), Navigation),
+            Ignore
+        );
+    }
+
+    #[test]
+    fn picker_cancel_is_silent_and_stale_selection_is_ignored() {
+        let current = 7;
+        assert_eq!(
+            picker_action(PickerOutcome::Cancelled, current, current),
+            PickerAction::Cancelled
+        );
+        assert_eq!(
+            picker_action(
+                PickerOutcome::Selected(PathBuf::from("picked.png")),
+                current,
+                current
+            ),
+            PickerAction::Open(PathBuf::from("picked.png"))
+        );
+        assert_eq!(
+            picker_action(
+                PickerOutcome::Error("portal missing".into()),
+                current,
+                current
+            ),
+            PickerAction::Feedback("portal missing".into())
+        );
+        // A drop or explicit open happened while the dialog was open.
+        for outcome in [
+            PickerOutcome::Selected(PathBuf::from("picked.png")),
+            PickerOutcome::Cancelled,
+            PickerOutcome::Error("portal missing".into()),
+        ] {
+            assert_eq!(
+                picker_action(outcome, current, current + 1),
+                PickerAction::Stale
+            );
+        }
+    }
+
+    #[test]
+    fn corrupt_midpoint_commits_its_folder_but_keeps_the_old_image() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let first = dir.path().join("01.png");
+        RgbaImage::from_pixel(2, 2, Rgba([1, 0, 0, 255]))
+            .save(&first)
+            .unwrap();
+        let corrupt = dir.path().join("02.png");
+        std::fs::write(&corrupt, b"not an image").unwrap();
+        let last = dir.path().join("03.png");
+        RgbaImage::from_pixel(2, 2, Rgba([3, 0, 0, 255]))
+            .save(&last)
+            .unwrap();
+
+        let mut load = LoadGeneration::default();
+        let shown = load.begin();
+        assert!(load.commit(shown, &AtomicBool::new(false), Ok(static_image(9)),));
+
+        // Explicit open of the corrupt middle item: folder scan succeeds, the
+        // decode fails, so the old pixels stay while the folder is installed.
+        let id = load.begin();
+        let scanned = FolderCursor::open(&corrupt);
+        let request = Request {
+            id,
+            cancel: Arc::new(AtomicBool::new(false)),
+            kind: RequestKind::Explicit,
+        };
+        let (accepted, cursor) =
+            commit_snapshot(&mut load, &request, scanned, Err("not an image".into()));
+        assert!(accepted);
+        let cursor = cursor.expect("corrupt middle item keeps its folder");
+        assert_eq!(cursor.position(), (2, 3));
+        assert_eq!(
+            load.image().unwrap().pixels.get_pixel(0, 0),
+            &Rgba([9, 0, 0, 255])
+        );
+        assert!(load.error().is_some());
+
+        // Cancelled and stale results never install their scanned folder.
+        let cancelled = load.begin();
+        let request = Request {
+            id: cancelled,
+            cancel: Arc::new(AtomicBool::new(true)),
+            kind: RequestKind::Explicit,
+        };
+        let (accepted, cursor) = commit_snapshot(
+            &mut load,
+            &request,
+            FolderCursor::open(&last),
+            Ok(static_image(3)),
+        );
+        assert!(!accepted);
+        assert!(cursor.is_none());
+        let stale = load.begin();
+        let fresh = load.begin();
+        let request = Request {
+            id: stale,
+            cancel: Arc::new(AtomicBool::new(false)),
+            kind: RequestKind::Explicit,
+        };
+        let (accepted, cursor) = commit_snapshot(
+            &mut load,
+            &request,
+            FolderCursor::open(&last),
+            Ok(static_image(3)),
+        );
+        assert!(!accepted);
+        assert!(cursor.is_none());
+        assert!(load.commit(fresh, &AtomicBool::new(false), Ok(static_image(4)),));
+        assert_eq!(
+            load.image().unwrap().pixels.get_pixel(0, 0),
+            &Rgba([4, 0, 0, 255])
+        );
     }
 
     #[test]

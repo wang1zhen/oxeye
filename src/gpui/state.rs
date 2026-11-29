@@ -3,7 +3,7 @@
 //! No GPUI types live here. The GPUI bin compiles this file beside the shared
 //! `model`/`viewer` modules, so decoding and tiling stay identical to egui.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -98,6 +98,70 @@ impl LoadGeneration {
             // A failed newer load leaves the previous image displayed.
             Err(error) => self.error = Some(error),
         }
+        true
+    }
+}
+
+/// Ordered still images beside one opened file, with a 1-based position.
+///
+/// Built by the caller's background worker. Paths are absolute but not
+/// canonicalized; names and order come from `model::sibling_images`, so only
+/// stills in that one directory are listed and archives are never scanned.
+///
+/// Callers may select a navigation target when they start its load: a later
+/// decode failure keeps the old pixels without rolling this cursor back.
+#[derive(Debug)]
+pub(crate) struct FolderCursor {
+    items: Vec<PathBuf>,
+    current: usize,
+}
+
+impl FolderCursor {
+    /// `None` when the input has no supported image extension.
+    ///
+    /// A directory that cannot be listed, or that no longer holds the opened
+    /// file, degrades to that file alone. A corrupt candidate in a readable
+    /// directory stays listed, so the viewer can navigate past it.
+    pub(crate) fn open(path: &Path) -> Option<Self> {
+        if !crate::model::supported_path(path) {
+            return None;
+        }
+        let anchor = SourceRef::file(path).path().to_path_buf();
+        let items = match crate::model::sibling_images(&anchor) {
+            Ok(items) => items,
+            Err(_) => return Some(Self::alone(anchor)),
+        };
+        let Some(current) = items.iter().position(|item| item == &anchor) else {
+            return Some(Self::alone(anchor));
+        };
+        Some(Self { items, current })
+    }
+
+    fn alone(anchor: PathBuf) -> Self {
+        Self {
+            items: vec![anchor],
+            current: 0,
+        }
+    }
+
+    /// One-based position and total, ready for the viewer's status label.
+    pub(crate) fn position(&self) -> (usize, usize) {
+        (self.current + 1, self.items.len())
+    }
+
+    /// The item `step` places away, or `None` past either end; never wraps.
+    pub(crate) fn target(&self, step: isize) -> Option<PathBuf> {
+        let index = self.current.checked_add_signed(step)?;
+        self.items.get(index).cloned()
+    }
+
+    /// Selects an absolute file item; a path outside the listing changes nothing.
+    pub(crate) fn select(&mut self, path: &Path) -> bool {
+        let path = SourceRef::file(path);
+        let Some(index) = self.items.iter().position(|item| item == path.path()) else {
+            return false;
+        };
+        self.current = index;
         true
     }
 }
@@ -215,5 +279,151 @@ mod tests {
         assert!(state.commit(recovered_id, &no_cancel, Ok(recovered)));
         assert_eq!(state.image().unwrap().pixels.dimensions(), (1, 1));
         assert!(state.error().is_none());
+    }
+
+    fn folder(path: &Path) -> FolderCursor {
+        FolderCursor::open(path).expect("supported image opens a folder cursor")
+    }
+
+    fn names(cursor: &FolderCursor) -> Vec<String> {
+        cursor
+            .items
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn positions_and_names_follow_the_sibling_baseline() {
+        let dir = TempDir::new().unwrap();
+        write_png(dir.path(), "10.png", 1, 1);
+        let anchor = write_png(dir.path(), "2.png", 1, 1);
+        write_png(dir.path(), "a.png", 1, 1);
+        std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+        std::fs::write(dir.path().join("book.zip"), b"").unwrap();
+        std::fs::create_dir(dir.path().join("dir.png")).unwrap();
+
+        let baseline = crate::model::sibling_images(&anchor).unwrap();
+        let cursor = folder(&anchor);
+
+        assert_eq!(
+            cursor.items, baseline,
+            "same names and paths as the baseline"
+        );
+        assert_eq!(names(&cursor), ["10.png", "2.png", "a.png"]);
+        let index = baseline.iter().position(|path| path == &anchor).unwrap();
+        assert_eq!(cursor.position(), (index + 1, 3));
+        assert_eq!(cursor.target(-1), Some(baseline[index - 1].clone()));
+        assert_eq!(cursor.target(1), Some(baseline[index + 1].clone()));
+    }
+
+    #[test]
+    fn targets_stop_at_boundaries_without_wrapping_or_overflow() {
+        let dir = TempDir::new().unwrap();
+        let first = write_png(dir.path(), "1.png", 1, 1);
+        write_png(dir.path(), "2.png", 1, 1);
+        let last = write_png(dir.path(), "3.png", 1, 1);
+        let mut cursor = folder(&first);
+
+        assert_eq!(cursor.position(), (1, 3));
+        assert_eq!(cursor.target(0), Some(first.clone()));
+        assert_eq!(cursor.target(-1), None);
+        assert_eq!(cursor.target(isize::MIN), None);
+
+        assert!(cursor.select(&last));
+        assert_eq!(cursor.position(), (3, 3));
+        assert_eq!(cursor.target(1), None);
+        assert_eq!(cursor.target(isize::MAX), None);
+    }
+
+    #[test]
+    fn corrupt_supported_image_keeps_folder_navigation() {
+        let dir = TempDir::new().unwrap();
+        let first = write_png(dir.path(), "1.png", 1, 1);
+        let corrupt = dir.path().join("2.png");
+        std::fs::write(&corrupt, b"not an image").unwrap();
+        let last = write_png(dir.path(), "3.png", 1, 1);
+        let mut cursor = folder(&corrupt);
+
+        assert_eq!(cursor.position(), (2, 3));
+        assert_eq!(cursor.target(-1), Some(first.clone()));
+        assert_eq!(cursor.target(1), Some(last.clone()));
+
+        assert!(cursor.select(&first));
+        assert_eq!(cursor.position(), (1, 3));
+        assert!(!cursor.select(&dir.path().join("missing.png")));
+        assert!(!cursor.select(&dir.path().join("notes.txt")));
+        assert_eq!(cursor.position(), (1, 3));
+    }
+
+    #[test]
+    fn single_file_directory_has_no_neighbours() {
+        let dir = TempDir::new().unwrap();
+        let only = write_png(dir.path(), "only.png", 1, 1);
+        let mut cursor = folder(&only);
+
+        assert_eq!(cursor.position(), (1, 1));
+        assert_eq!(cursor.target(-1), None);
+        assert_eq!(cursor.target(1), None);
+        assert!(cursor.select(&only));
+        assert!(!cursor.select(&dir.path().join("other.png")));
+    }
+
+    #[test]
+    fn unsupported_or_vanished_inputs_define_their_cursor() {
+        let dir = TempDir::new().unwrap();
+        let text = dir.path().join("notes.txt");
+        std::fs::write(&text, b"x").unwrap();
+        let archive = dir.path().join("book.cbz");
+        std::fs::write(&archive, b"").unwrap();
+
+        assert!(FolderCursor::open(&text).is_none());
+        assert!(FolderCursor::open(&archive).is_none());
+        let vanished = FolderCursor::open(&dir.path().join("missing.png")).unwrap();
+        assert_eq!(vanished.position(), (1, 1));
+        assert_eq!(vanished.target(1), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unlistable_directory_degrades_to_the_opened_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().unwrap();
+        let path = write_png(dir.path(), "image.png", 1, 1);
+        let permissions = std::fs::metadata(dir.path()).unwrap().permissions();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o111)).unwrap();
+        if crate::model::sibling_images(&path).is_ok() {
+            std::fs::set_permissions(dir.path(), permissions).unwrap();
+            eprintln!("skipping unlistable-directory test: process bypasses permissions");
+            return;
+        }
+
+        let cursor = folder(&path);
+        std::fs::set_permissions(dir.path(), permissions).unwrap();
+
+        assert_eq!(cursor.items, vec![path]);
+        assert_eq!(cursor.position(), (1, 1));
+        assert_eq!(cursor.target(1), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_anchor_is_not_canonicalized_out_of_its_directory() {
+        use std::os::unix::fs::symlink;
+
+        let source_dir = TempDir::new().unwrap();
+        let link_dir = TempDir::new().unwrap();
+        write_png(source_dir.path(), "a.png", 1, 1);
+        let source = write_png(source_dir.path(), "b.png", 1, 1);
+        let link = link_dir.path().join("link.png");
+        symlink(&source, &link).unwrap();
+
+        let cursor = folder(&link);
+
+        assert_eq!(cursor.items, vec![link]);
+        assert_eq!(cursor.position(), (1, 1));
+        assert_eq!(cursor.target(-1), None);
+        assert_eq!(cursor.target(1), None);
     }
 }
