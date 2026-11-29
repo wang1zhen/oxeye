@@ -1,6 +1,8 @@
 name: gpui-spike
 
-# Feasibility spike only. Scoped to one throwaway branch: never tag/main.
+# Pass 2 oracle for the GPUI port. Branch-only: never main, tags or releases.
+# Compile+link evidence for the product binary; the legacy X11 probe below is
+# synthetic and is not proof that the production viewer window renders.
 on:
   push:
     branches: [omos/gpui-spike]
@@ -17,40 +19,109 @@ env:
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
 jobs:
-  # Two independent X11 passes on an isolated Xvfb display:
-  #   1. --smoke: the app's own callback chain, its real exit code, backend pinned to x11.
-  #   2. check-x11.sh: screenshots of the normal window only; the app's markers are ignored.
-  # The job passes only if both do. Xvfb is the only display; no rendering-hardware claim.
-  linux-x11-smoke:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+  # Native build+link of the GPUI-only product binary on the three shipped
+  # targets. Linux/Windows build their host arch directly; macOS reuses the
+  # known macos-15 cross-link matrix for both shipped slices.
+  gpui-build:
+    name: gpui-${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            runner: ubuntu-24.04
+            os: linux
+            target: ""
+          - name: windows-x64
+            runner: windows-2022
+            os: windows
+            target: ""
+          - name: macos-arm64
+            runner: macos-15
+            os: macos
+            target: aarch64-apple-darwin
+          - name: macos-x64
+            runner: macos-15
+            os: macos
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install X11/Wayland build+runtime libraries and X11 test tools
+      - name: Install Linux build dependencies
+        if: matrix.os == 'linux'
+        shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config xvfb xauth xdotool imagemagick \
+            pkg-config \
             libxkbcommon-dev libxkbcommon-x11-dev \
-            libwayland-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev \
-            libfontconfig1-dev libfreetype-dev libdbus-1-dev fonts-dejavu-core \
-            fontconfig fonts-noto-cjk \
-            libvulkan1 mesa-vulkan-drivers libegl1 libgl1 libgl1-mesa-dri libgles2
+            libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcursor-dev libxi-dev libxrandr-dev \
+            libfontconfig1-dev libfreetype-dev libdbus-1-dev \
+            libgl1-mesa-dev libegl1-mesa-dev \
+            xvfb xauth xdotool imagemagick \
+            libvulkan1 mesa-vulkan-drivers libegl1 libgl1 libgl1-mesa-dri libgles2 \
+            fonts-dejavu-core fontconfig fonts-noto-cjk
 
       - uses: dtolnay/rust-toolchain@1.98.1
+        if: matrix.os != 'macos'
+
+      - uses: dtolnay/rust-toolchain@1.98.1
+        if: matrix.os == 'macos'
+        with:
+          targets: ${{ matrix.target }}
+
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: ${{ matrix.name }}
+
+      - name: Build GPUI-only viewer (locked)
+        if: matrix.os != 'macos'
+        run: cargo build --locked --no-default-features --features gpui-viewer --bin oxeye-gpui
+
+      - name: Build GPUI-only viewer for ${{ matrix.target }} (locked)
+        if: matrix.os == 'macos'
+        env:
+          # Keeps the linked Mach-O minos at 12.0 for both shipped slices.
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: cargo build --locked --no-default-features --features gpui-viewer --bin oxeye-gpui --target ${{ matrix.target }}
+
+      - name: Assert Mach-O slice and minos 12.0
+        if: matrix.os == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/debug/oxeye-gpui"
+          test -x "$BIN"
+          arches=$(lipo -archs "$BIN")
+          echo "MACHO_ARCHS name=${{ matrix.name }} arches=$arches"
+          case "${{ matrix.target }}" in
+            aarch64-*) echo "$arches" | grep -qw arm64 ;;
+            x86_64-*) echo "$arches" | grep -qw x86_64 ;;
+          esac
+          vtool -show-build "$BIN" | tee "build-info-${{ matrix.name }}.txt"
+          grep -Eq '^[[:space:]]*minos[[:space:]]+12(\.0(\.0)?)?[[:space:]]*$' "build-info-${{ matrix.name }}.txt"
+
+      # Legacy probe: two synthetic tiles, kept only as initial pixel evidence.
+      # It reuses the existing spike cache; it is not the product viewer.
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.os == 'linux'
         with:
           workspaces: spikes/gpui -> target
 
-      - name: Build spike crate
+      - name: Build legacy X11 probe and clipboard example
+        if: matrix.os == 'linux'
         run: |
           cargo build --locked --manifest-path spikes/gpui/Cargo.toml
           cargo build --locked --manifest-path spikes/gpui/Cargo.toml --example clipboard
 
-      # The pixel step only checks colors; make a box-glyph CI run fail loudly
-      # when no zh/ja family is installed instead of silently shipping tofu.
-      - name: Assert CJK font families are available
+      - name: Assert CJK font families for the probe
+        if: matrix.os == 'linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -64,15 +135,10 @@ jobs:
             echo "FONT_CHECK_FAIL reason=no_ja_family" >&2
             exit 1
           fi
-          zh_count=$(printf '%s\n' "$zh" | sort -u | wc -l)
-          ja_count=$(printf '%s\n' "$ja" | sort -u | wc -l)
-          echo "FONT_CHECK_OK zh_families=$zh_count ja_families=$ja_count"
+          echo "FONT_CHECK_OK zh_families=$(printf '%s\n' "$zh" | sort -u | wc -l) ja_families=$(printf '%s\n' "$ja" | sort -u | wc -l)"
 
-      # Callback/release smoke, not a presentation check: the app runs its own
-      # release chain, prints the x11 marker and exits 0 on its own. Wayland is
-      # unset so a Wayland/headless run cannot satisfy the grep; the independent
-      # pixel step below is the on-screen X11 evidence.
-      - name: Callback smoke (real exit code, backend=x11 only)
+      - name: Probe callback smoke (X11 only)
+        if: matrix.os == 'linux'
         timeout-minutes: 5
         shell: bash
         run: |
@@ -81,78 +147,84 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" \
             ./spikes/gpui/target/debug/oxeye-gpui-spike --smoke 2>&1 | tee smoke.log
           if grep -q '^GPUI_SMOKE_FAIL' smoke.log; then
-            echo "smoke reported GPUI_SMOKE_FAIL" >&2
+            echo "probe reported GPUI_SMOKE_FAIL" >&2
             exit 1
           fi
           grep -E '^GPUI_SMOKE_OK backend=x11( |$)' smoke.log
 
-      # Independent pixels: normal window, exact-title window id, screenshots of
-      # that window only, tile colors present, Space, colors gone, placeholder
-      # stable. Killing the app for this test is not counted as a smoke pass.
-      - name: Independent X11 pixel check (normal window + Space release)
+      - name: Probe independent X11 pixel check
+        if: matrix.os == 'linux'
         timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
           unset WAYLAND_DISPLAY WAYLAND_SOCKET
           xvfb-run -a -s "-screen 0 1280x800x24" \
-            bash spikes/gpui/check-x11.sh ./spikes/gpui/target/debug/oxeye-gpui-spike spike-evidence
+            bash spikes/gpui/check-x11.sh ./spikes/gpui/target/debug/oxeye-gpui-spike probe-evidence
 
-      - name: Upload X11 evidence
-        if: always()
+      - name: Upload probe X11 evidence
+        if: always() && matrix.os == 'linux'
         uses: actions/upload-artifact@v4
         with:
-          name: gpui-x11-evidence
+          name: gpui-x11-probe-evidence
           path: |
             smoke.log
-            spike-evidence/
+            probe-evidence/
           if-no-files-found: ignore
 
-  # Compile+link evidence only. No window is opened, no GPU is exercised.
-  windows-build-only:
-    runs-on: windows-2022
+  # The default egui viewer must still build on the root package's declared
+  # MSRV while the same lock also carries the GPUI-only dependency closure.
+  linux-egui-msrv:
+    name: linux-egui-msrv-1.95
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.98.1
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: spikes/gpui -> target
-      - name: Compile and link (no window/GPU claim)
-        run: cargo build --locked --manifest-path spikes/gpui/Cargo.toml
-
-  # Link-only evidence for both macOS architectures at deployment target 12.0,
-  # plus a link-metadata check. No GUI session is trusted for a GPU frame here.
-  macos-link-only:
-    runs-on: macos-15
-    timeout-minutes: 90
     env:
-      MACOSX_DEPLOYMENT_TARGET: "12.0"
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.98.1
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: spikes/gpui -> target
-          key: ${{ matrix.target }}
-      - name: Link for ${{ matrix.target }}
-        run: cargo build --locked --manifest-path spikes/gpui/Cargo.toml --target ${{ matrix.target }}
 
-      - name: Assert linked minimum OS is 12.0
+      - name: Install Linux build dependencies
         shell: bash
         run: |
           set -euo pipefail
-          BIN="spikes/gpui/target/${{ matrix.target }}/debug/oxeye-gpui-spike"
-          test -x "$BIN"
-          if ! command -v vtool >/dev/null 2>&1; then
-            echo "DEPLOYMENT_TARGET_UNVERIFIED reason=vtool_missing" >&2
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libgl1-mesa-dev libegl1-mesa-dev
+
+      - uses: dtolnay/rust-toolchain@1.95.0
+
+      - name: Prove the MSRV target is cold
+        shell: bash
+        env:
+          # runner.temp is neither restored nor saved by any cache action.
+          CARGO_TARGET_DIR: ${{ runner.temp }}/egui-msrv-target
+        run: |
+          set -euo pipefail
+          if [ -e "$CARGO_TARGET_DIR" ]; then
+            echo "MSRV_COLD_FAIL reason=target_dir_exists path=$CARGO_TARGET_DIR" >&2
             exit 1
           fi
-          vtool -show-build "$BIN" | tee "build-info-${{ matrix.target }}.txt"
-          grep -Eq '^[[:space:]]*minos[[:space:]]+12(\.0(\.0)?)?[[:space:]]*$' "build-info-${{ matrix.target }}.txt"
+          rustc +1.95.0 --version
+          cargo +1.95.0 --version | tee msrv-cargo.txt
+          grep -q '1\.95\.0' msrv-cargo.txt
+          grep -q 'name = "gpui"' Cargo.lock
+          grep -q 'name = "gpui_linux"' Cargo.lock
+          echo "MSRV_COLD_OK target=$CARGO_TARGET_DIR lock_has_gpui=true"
+
+      - name: Default egui viewer on declared MSRV
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/egui-msrv-target
+        run: cargo +1.95.0 check --locked --bin oxeye
+
+      - name: Prove the MSRV check used the cold target
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/egui-msrv-target
+        run: |
+          set -euo pipefail
+          test -d "$CARGO_TARGET_DIR/debug"
+          echo "MSRV_COLD_USED target=$CARGO_TARGET_DIR"
