@@ -1,16 +1,32 @@
-//! Oxeye's GPUI viewer, pass 3A: open picker and folder-order browsing.
+//! Oxeye's GPUI viewer: open picker, folder-order browsing and the bottom
+//! preview strip.
 //!
 //! The command line, a file drop or the platform open dialog starts an
 //! explicit open: one background job scans the folder and decodes the image,
-//! and both land on the same latest completion. Page Up/Down move through the
-//! committed folder order without rescanning it; no step wraps. Only visible
-//! tiles become `RenderImage`s. There is no animation, editing or disk writing
-//! here.
+//! and both land on the same latest completion. Page Up/Down and strip clicks
+//! move through the committed folder order without rescanning it; no step
+//! wraps. Only visible tiles and visible strip cells become `RenderImage`s.
+//! The strip hides and shows as local viewer state and is never written to
+//! settings. There is no animation, editing or disk writing here.
 
 #[allow(dead_code)]
 #[path = "../model.rs"]
 mod model;
+#[allow(dead_code)]
+#[path = "../preload.rs"]
+mod preload;
+mod preview_strip;
+#[allow(dead_code)]
+#[path = "../settings.rs"]
+mod settings;
 mod state;
+#[allow(dead_code)]
+#[path = "../thumb_ui.rs"]
+mod thumb_ui;
+#[allow(dead_code)]
+#[path = "../thumbnails.rs"]
+mod thumbnails;
+mod thumbs;
 #[allow(dead_code)]
 #[path = "../viewer.rs"]
 mod viewer;
@@ -22,6 +38,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use gpui::{
@@ -31,10 +48,16 @@ use gpui::{
     prelude::*, px, rgb, size,
 };
 use image::RgbaImage;
+use preview_strip::PreviewStrip;
 use state::{FolderCursor, LoadGeneration, RequestId};
+use thumb_ui::STRIP_HEIGHT;
 use viewer::{TileGeometry, intersects};
 
 const TOOLBAR_H: f32 = 44.;
+/// Pointer travel below this still counts as a click, not a strip drag.
+const DRAG_SLOP: f32 = 2.;
+/// Strip refresh interval while it is visible; the worker wakes it by revision.
+const THUMB_POLL: Duration = Duration::from_millis(150);
 /// User zoom floor. A fit view may legitimately be smaller than this.
 const MIN_SCALE: f32 = 0.02;
 const MAX_SCALE: f32 = 32.;
@@ -280,6 +303,114 @@ fn commit_snapshot(
     }
 }
 
+/// Layout the strip had when it was pressed; a release only clicks when this
+/// and the folder generation are still current.
+#[derive(Clone, Copy, Debug)]
+struct StripLayout {
+    width: f32,
+    offset: f32,
+    top: f32,
+    generation: u64,
+    length: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct StripPress {
+    x: f32,
+    y: f32,
+    layout: StripLayout,
+    /// Cell under the pointer when the press started.
+    target: Option<usize>,
+    /// Set once the pointer leaves the click slop, even if it comes back.
+    moved: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StripClick {
+    Click(usize),
+    Cancel(&'static str),
+}
+
+/// A release only clicks the cell captured at press time, in the same layout
+/// and folder generation, when the gesture never became a drag.
+fn strip_click(press: &StripPress, x: f32, y: f32, layout: StripLayout) -> StripClick {
+    if press.moved || (x - press.x).abs() > DRAG_SLOP || (y - press.y).abs() > DRAG_SLOP {
+        return StripClick::Cancel("moved");
+    }
+    if y < layout.top {
+        return StripClick::Cancel("outside");
+    }
+    if (layout.width - press.layout.width).abs() > 0.01
+        || (layout.offset - press.layout.offset).abs() > 0.01
+        || (layout.top - press.layout.top).abs() > 0.01
+    {
+        return StripClick::Cancel("layout");
+    }
+    if layout.generation != press.layout.generation {
+        return StripClick::Cancel("folder");
+    }
+    match press.target {
+        Some(index) if index < layout.length => StripClick::Click(index),
+        _ => StripClick::Cancel("target"),
+    }
+}
+
+/// An explicit open owns the folder and its request generation, so a strip
+/// press started during it has no stable target to bind.
+fn strip_press(
+    explicit_in_flight: bool,
+    x: f32,
+    y: f32,
+    layout: StripLayout,
+    target: Option<usize>,
+) -> Option<StripPress> {
+    if explicit_in_flight {
+        return None;
+    }
+    Some(StripPress {
+        x,
+        y,
+        layout,
+        target,
+        moved: false,
+    })
+}
+
+/// An accepted explicit folder commit invalidates a gesture bound to the old
+/// folder; a stale or cancelled completion must not.
+fn cancel_strip_press(press: &mut Option<StripPress>, kind: RequestKind, accepted: bool) {
+    if accepted && kind == RequestKind::Explicit {
+        *press = None;
+    }
+}
+
+/// A failed navigation can leave a previously validated thumbnail for the same
+/// path; re-send the current window under a new generation so the worker
+/// revalidates it. Stale, cancelled and successful results change nothing.
+fn navigation_failure_invalidates(accepted: bool, kind: RequestKind, succeeded: bool) -> bool {
+    accepted && kind == RequestKind::Navigation && !succeeded
+}
+
+/// The release side of a press: no live gesture means no navigation.
+fn strip_release(
+    press: Option<StripPress>,
+    x: f32,
+    y: f32,
+    layout: StripLayout,
+) -> Result<usize, &'static str> {
+    let Some(press) = press else {
+        return Err("cancelled");
+    };
+    match strip_click(&press, x, y, layout) {
+        StripClick::Click(index) => Ok(index),
+        StripClick::Cancel(reason) => Err(reason),
+    }
+}
+
+fn strip_top(window: &Window) -> f32 {
+    f32::from(window.viewport_size().height) - STRIP_HEIGHT
+}
+
 struct Viewer {
     load: LoadGeneration,
     requests: Requests,
@@ -298,12 +429,17 @@ struct Viewer {
     zoom: Zoom,
     pan: [f32; 2],
     drag: Option<[f32; 2]>,
+    strip: PreviewStrip,
+    thumbs: thumbs::PreviewWorker,
+    thumb_poll: Option<gpui::Task<()>>,
+    /// Gesture bound to the layout, folder generation and cell at press time.
+    strip_press: Option<StripPress>,
     focus_handle: FocusHandle,
 }
 
 impl Viewer {
     fn new(cx: &mut Context<Self>) -> Self {
-        Self {
+        let mut viewer = Self {
             load: LoadGeneration::default(),
             requests: Requests::default(),
             folder: None,
@@ -316,8 +452,238 @@ impl Viewer {
             zoom: Zoom::Fit,
             pan: [0., 0.],
             drag: None,
+            strip: PreviewStrip::new(),
+            thumbs: thumbs::PreviewWorker::new(),
+            thumb_poll: None,
+            strip_press: None,
             focus_handle: cx.focus_handle(),
+        };
+        viewer.start_thumb_poll(cx);
+        viewer
+    }
+
+    /// One timer for the viewer's life. It polls the worker revision only while
+    /// the strip is visible and nothing foreground is loading, and notifies just
+    /// once per change. Dropping the viewer drops the weak task with it.
+    fn start_thumb_poll(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(THUMB_POLL).await;
+                let alive = this.update(cx, |viewer, cx| {
+                    if !viewer.strip.visible || !viewer.thumbs_allowed() {
+                        return;
+                    }
+                    let revision = viewer.thumbs.revision();
+                    if revision != viewer.strip.revision {
+                        viewer.strip.revision = revision;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        self.thumb_poll = Some(task);
+    }
+
+    fn thumbs_allowed(&self) -> bool {
+        self.strip.visible && !self.requests.is_active() && self.folder.is_some()
+    }
+
+    fn reveal_strip(&mut self) {
+        if let Some(folder) = self.folder.as_ref() {
+            let (index, total) = folder.position();
+            self.strip.reveal(index.saturating_sub(1), total);
         }
+    }
+
+    /// Hands the strip's visible window to the worker and refreshes textures.
+    ///
+    /// Called from render: pure cache reads plus, only on a new window, one
+    /// `set_visible` call. Hidden or empty states release every texture and
+    /// clear the worker's cache once.
+    fn sync_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let resized = self
+            .strip
+            .set_width(f32::from(window.viewport_size().width));
+        // A committed directory released its worker window already; its old
+        // textures go now, while this window is checked out for rendering.
+        if self.strip.take_reset() {
+            self.strip.release(window, cx, "reset");
+        }
+        let Some(folder) = self.folder.as_ref() else {
+            if let Some(generation) = self.strip.clear(window, cx) {
+                self.thumbs.set_visible(&[], 0..0, generation);
+                eprintln!("GPUI_VIEWER_STRIP_CLEAR reason=empty generation={generation}");
+            }
+            self.thumbs.set_allowed(false);
+            return;
+        };
+        let items = folder.items();
+        if !self.strip.visible || items.is_empty() {
+            if let Some(generation) = self.strip.clear(window, cx) {
+                self.thumbs.set_visible(&[], 0..0, generation);
+                eprintln!("GPUI_VIEWER_STRIP_CLEAR reason=empty generation={generation}");
+            }
+            self.thumbs.set_allowed(false);
+            return;
+        }
+        if resized {
+            let (index, total) = folder.position();
+            self.strip.reveal(index.saturating_sub(1), total);
+        }
+        let length = items.len();
+        self.strip.clamp(length);
+        if let Some((visible, generation)) = self.strip.next_request(length) {
+            self.thumbs.set_visible(items, visible.clone(), generation);
+            let pending = visible
+                .clone()
+                .filter(|index| self.thumbs.get(&items[*index]).is_none())
+                .count();
+            eprintln!(
+                "GPUI_VIEWER_STRIP_WINDOW range={}..{} cells={} pending={pending}",
+                visible.start,
+                visible.end,
+                visible.len()
+            );
+        }
+        self.thumbs.set_allowed(!self.requests.is_active());
+        let visible = self.strip.range(length);
+        self.strip.retain(items, visible.clone(), window, cx);
+        for index in visible {
+            let path = &items[index];
+            // `None` means "not validated for this epoch", which includes a
+            // newly requested window and a failed file. Draw the placeholder
+            // and drop the texture instead of showing unvalidated pixels.
+            match self.thumbs.get(path) {
+                Some(source) => self.strip.admit(path, source, window, cx),
+                None => self.strip.discard(path, window, cx),
+            }
+        }
+    }
+
+    fn toggle_previews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        self.strip.visible = !self.strip.visible;
+        if self.strip.visible {
+            self.reveal_strip();
+        } else {
+            self.strip_press = None;
+            // The worker's window goes first, so no queued thumbnail work
+            // survives a hidden strip.
+            if let Some(generation) = self.strip.clear_request() {
+                self.thumbs.set_visible(&[], 0..0, generation);
+                eprintln!("GPUI_VIEWER_STRIP_CLEAR reason=hide generation={generation}");
+            }
+            self.strip.release(window, cx, "hide");
+            self.thumbs.set_allowed(false);
+        }
+        eprintln!("GPUI_VIEWER_PREVIEWS visible={}", self.strip.visible);
+        self.thumbs
+            .set_allowed(self.strip.visible && !self.requests.is_active());
+        cx.notify();
+    }
+
+    fn previews_button(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_previews(window, cx);
+    }
+
+    fn strip_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(px(20.));
+        let points = f32::from(delta.x) + f32::from(delta.y);
+        if points == 0. {
+            return;
+        }
+        let Some(folder) = self.folder.as_ref() else {
+            return;
+        };
+        if self.strip.scroll_by(points, folder.items().len()) {
+            cx.notify();
+        }
+    }
+
+    fn strip_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        let x = f32::from(event.position.x);
+        let length = self
+            .folder
+            .as_ref()
+            .map_or(0, |folder| folder.items().len());
+        self.strip_press = strip_press(
+            self.requests.explicit_in_flight(),
+            x,
+            f32::from(event.position.y),
+            self.strip_layout(window),
+            self.strip.hit(x, length),
+        );
+    }
+
+    fn strip_layout(&self, window: &Window) -> StripLayout {
+        StripLayout {
+            width: self.strip.width(),
+            offset: self.strip.offset(),
+            top: strip_top(window),
+            generation: self.generation,
+            length: self
+                .folder
+                .as_ref()
+                .map_or(0, |folder| folder.items().len()),
+        }
+    }
+
+    fn strip_mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let x = f32::from(event.position.x);
+        let y = f32::from(event.position.y);
+        match strip_release(self.strip_press.take(), x, y, self.strip_layout(window)) {
+            Ok(index) => self.open_strip_index(index, window, cx),
+            Err(reason) => {
+                eprintln!("GPUI_VIEWER_STRIP_CLICK reason={reason}");
+            }
+        }
+    }
+
+    /// A strip click is navigation: the committed folder is reused, no rescan,
+    /// and an explicit open in flight keeps the click from stealing its turn.
+    fn open_strip_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        if self.requests.explicit_in_flight() {
+            return;
+        }
+        let Some(folder) = self.folder.as_mut() else {
+            return;
+        };
+        // Clicking the shown item reloads it: that is the retry affordance for a
+        // file that changed on disk, and a failed decode keeps the old pixels.
+        let retry = folder.position().0 == index + 1;
+        let Some(path) = folder.items().get(index).cloned() else {
+            return;
+        };
+        if !folder.select(&path) {
+            return;
+        }
+        if retry {
+            self.strip.invalidate();
+        }
+        let (position, total) = folder.position();
+        eprintln!(
+            "GPUI_VIEWER_NAV source=strip index={position} total={total} retry={retry} name={}",
+            display_name(&path)
+        );
+        self.request_load(path, RequestKind::Navigation, cx);
     }
 
     fn dimensions(&self) -> Option<(u32, u32)> {
@@ -328,7 +694,11 @@ impl Viewer {
         let dimensions = self.dimensions()?;
         let size = window.viewport_size();
         let dpi = window.scale_factor().max(0.1);
-        let viewport = [0., TOOLBAR_H, f32::from(size.width), f32::from(size.height)];
+        let viewport = canvas_viewport(
+            f32::from(size.width),
+            f32::from(size.height),
+            self.strip.visible,
+        );
         let scale = effective_scale(self.zoom, viewport, dimensions, dpi);
         Some(ViewGeometry {
             viewport,
@@ -406,6 +776,8 @@ impl Viewer {
     }
 
     fn start_load(&mut self, pending: Pending, cx: &mut Context<Self>) {
+        // Foreground decode owns the CPU; the strip waits for it.
+        self.thumbs.set_allowed(false);
         let id = self.load.begin();
         let cancel = Arc::new(AtomicBool::new(false));
         let scan = pending.kind == RequestKind::Explicit;
@@ -454,11 +826,19 @@ impl Viewer {
 
         let succeeded = result.is_ok();
         let (accepted, cursor) = commit_snapshot(&mut self.load, &request, scanned, result);
+        // Accepted explicit commits replace the folder; a gesture bound to it
+        // must not click an index in the new order. Stale results change nothing.
+        cancel_strip_press(&mut self.strip_press, request.kind, accepted);
         if accepted {
             if request.kind == RequestKind::Explicit {
                 // Unreadable sources clear browsing rather than mix folders;
                 // a corrupt but supported item still commits its folder.
                 self.folder = cursor;
+                // Clear the old directory's worker window before any new one is
+                // requested; its GPU textures are released on the next render.
+                let generation = self.strip.begin_reset();
+                self.thumbs.set_visible(&[], 0..0, generation);
+                eprintln!("GPUI_VIEWER_STRIP_CLEAR reason=reset generation={generation}");
             }
             if succeeded {
                 self.zoom = Zoom::Fit;
@@ -485,12 +865,20 @@ impl Viewer {
                     display_name(&path)
                 );
             }
+            if navigation_failure_invalidates(accepted, request.kind, succeeded) {
+                // The old main image stays; the failed path's cached thumbnail
+                // must be revalidated before it can be drawn again.
+                self.strip.invalidate();
+            }
+            self.reveal_strip();
         }
         cx.notify();
 
         if let Some(next) = self.requests.pending.take() {
             self.start_load(next, cx);
         }
+        self.thumbs
+            .set_allowed(self.strip.visible && !self.requests.is_active());
     }
 
     fn open_picker(&mut self, cx: &mut Context<Self>) {
@@ -734,6 +1122,38 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(press) = self.strip_press.as_mut() {
+            if !event.dragging() {
+                self.strip_press = None;
+                return;
+            }
+            let x = f32::from(event.position.x);
+            let y = f32::from(event.position.y);
+            if (x - press.x).abs() > DRAG_SLOP || (y - press.y).abs() > DRAG_SLOP {
+                press.moved = true;
+            }
+            // A directory, width or strip-height change cancels the gesture
+            // instead of scrolling or clicking under a stale target.
+            if press.layout.generation != self.generation
+                || (self.strip.width() - press.layout.width).abs() > 0.01
+                || (strip_top(window) - press.layout.top).abs() > 0.01
+            {
+                self.strip_press = None;
+                return;
+            }
+            if press.moved && (x - press.x).abs() > DRAG_SLOP {
+                let Some(folder) = self.folder.as_ref() else {
+                    return;
+                };
+                if self
+                    .strip
+                    .drag_to(press.layout.offset, x - press.x, folder.items().len())
+                {
+                    cx.notify();
+                }
+            }
+            return;
+        }
         if !event.dragging() {
             self.drag = None;
             return;
@@ -758,6 +1178,7 @@ impl Viewer {
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.drag = None;
+        self.strip_press = None;
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -786,6 +1207,9 @@ impl Viewer {
         match key {
             "pageup" => self.navigate(-1, window, cx),
             "pagedown" => self.navigate(1, window, cx),
+            "t" if !modifiers.platform && !modifiers.control && !modifiers.alt => {
+                self.toggle_previews(window, cx)
+            }
             "0" => self.fit_now(window, cx),
             "1" => self.actual_now(window, cx),
             "=" | "+" | "add" => self.zoom_in_key(window, cx),
@@ -845,6 +1269,29 @@ impl Viewer {
             .on_mouse_down(MouseButton::Left, listener)
     }
 
+    /// Toolbar toggle that shows its state instead of a second control.
+    fn toggle_button(
+        id: &'static str,
+        label: &'static str,
+        active: bool,
+        listener: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .cursor_pointer()
+            .h(px(26.))
+            .px(px(9.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .bg(rgb(if active { BUTTON_HOVER } else { BUTTON }))
+            .text_color(rgb(if active { ACCENT } else { TEXT }))
+            .text_xs()
+            .hover(|style| style.bg(rgb(BUTTON_HOVER)))
+            .child(label)
+            .on_mouse_down(MouseButton::Left, listener)
+    }
+
     fn nav_button(
         id: &'static str,
         label: &'static str,
@@ -876,6 +1323,7 @@ impl Viewer {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_strip(window, cx);
         let geometry = self.geometry(window);
         let mut children: Vec<AnyElement> = Vec::new();
 
@@ -1004,6 +1452,47 @@ impl Render for Viewer {
             );
         }
 
+        let previews = if self.strip.visible {
+            let items = self.folder.as_ref().map(FolderCursor::items).unwrap_or(&[]);
+            let selected = self
+                .folder
+                .as_ref()
+                .map(|cursor| cursor.position().0.saturating_sub(1));
+            let mut strip = div()
+                .id("previews")
+                .relative()
+                .h(px(STRIP_HEIGHT))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .bg(rgb(preview_strip::STRIP_BG))
+                .border_t_1()
+                .border_color(rgb(BORDER))
+                .on_scroll(cx.listener(Self::strip_scroll))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::strip_mouse_down))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::strip_mouse_up))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::strip_mouse_up));
+            if items.is_empty() {
+                strip = strip.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("没有预览图"),
+                );
+            } else {
+                for cell in self.strip.cells(items, selected) {
+                    strip = strip.child(cell);
+                }
+            }
+            Some(strip.into_any_element())
+        } else {
+            None
+        };
+
         div()
             .id("root")
             .size_full()
@@ -1070,6 +1559,12 @@ impl Render for Viewer {
                         "打开",
                         cx.listener(Self::open_button),
                     ))
+                    .child(Self::toggle_button(
+                        "previews",
+                        "预览",
+                        self.strip.visible,
+                        cx.listener(Self::previews_button),
+                    ))
                     .child(Self::toolbar_button(
                         "zoom-out",
                         "−",
@@ -1092,10 +1587,11 @@ impl Render for Viewer {
                     )),
             )
             .child(canvas)
+            .children(previews)
     }
 }
 
-fn display_name(path: &Path) -> String {
+pub(crate) fn display_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
@@ -1106,6 +1602,17 @@ fn display_name(path: &Path) -> String {
 /// the full error still reaches the log.
 fn brief_error(error: &str) -> &str {
     error.rsplit(": ").next().unwrap_or(error)
+}
+
+/// Canvas rectangle below the toolbar; the visible strip takes its height from
+/// the bottom so fit, 1:1 and pointer coordinates share one layout.
+fn canvas_viewport(width: f32, height: f32, strip: bool) -> [f32; 4] {
+    let bottom = if strip {
+        (height - STRIP_HEIGHT).max(TOOLBAR_H + 1.)
+    } else {
+        height
+    };
+    [0., TOOLBAR_H, width, bottom]
 }
 
 /// Window points per image pixel when the whole image must fit the canvas.
@@ -1206,7 +1713,7 @@ fn visible_indices(
 }
 
 /// GPUI's atlas stores BGRA; crop stays RGBA until this one visible-tile copy.
-fn bgra_frame(crop: RgbaImage) -> image::Frame {
+pub(crate) fn bgra_frame(crop: RgbaImage) -> image::Frame {
     let (width, height) = crop.dimensions();
     let mut raw = crop.into_raw();
     for pixel in raw.as_chunks_mut::<4>().0 {
@@ -1444,6 +1951,24 @@ mod tests {
     }
 
     #[test]
+    fn preview_strip_inset_moves_the_canvas_and_fit_with_it() {
+        let full = canvas_viewport(1100., 760., false);
+        assert_eq!(full, [0., TOOLBAR_H, 1100., 760.]);
+        let shown = canvas_viewport(1100., 760., true);
+        assert_eq!(shown, [0., TOOLBAR_H, 1100., 760. - STRIP_HEIGHT]);
+        assert_eq!(shown[3] - shown[1], 760. - TOOLBAR_H - STRIP_HEIGHT);
+
+        let dimensions = (4000, 4000);
+        let hidden_scale = fit_scale(full, dimensions, 1.);
+        let shown_scale = fit_scale(shown, dimensions, 1.);
+        assert!(shown_scale < hidden_scale);
+        assert!((4000. * shown_scale - (shown[3] - shown[1])).abs() < 0.01);
+
+        // Hiding is local state: the original rectangle comes back unchanged.
+        assert_eq!(canvas_viewport(1100., 760., false), full);
+    }
+
+    #[test]
     fn tiny_fit_is_not_clipped_and_does_not_jump_on_zoom_or_drag() {
         let viewport = [0., TOOLBAR_H, 1100., TOOLBAR_H + 716.];
         let dimensions = (60_000, 100);
@@ -1511,6 +2036,155 @@ mod tests {
 
         assert!((image_before[0] - image_after[0]).abs() < 1e-3);
         assert!((image_before[1] - image_after[1]).abs() < 1e-3);
+    }
+
+    fn strip_layout_fixture() -> StripLayout {
+        StripLayout {
+            width: 1100.,
+            offset: 0.,
+            top: 652.,
+            generation: 7,
+            length: 12,
+        }
+    }
+
+    fn strip_press_fixture() -> StripPress {
+        StripPress {
+            x: 100.,
+            y: 700.,
+            layout: strip_layout_fixture(),
+            target: Some(3),
+            moved: false,
+        }
+    }
+
+    #[test]
+    fn strip_click_requires_the_pressed_target_and_unchanged_layout() {
+        let press = strip_press_fixture();
+        assert_eq!(
+            strip_click(&press, 100.5, 700.5, strip_layout_fixture()),
+            StripClick::Click(3),
+            "a click inside the slop keeps the pressed cell"
+        );
+
+        // A real drag cancels even when the pointer returns to the press point.
+        let mut dragged = press;
+        dragged.moved = true;
+        assert_eq!(
+            strip_click(&dragged, press.x, press.y, strip_layout_fixture()),
+            StripClick::Cancel("moved")
+        );
+        assert_eq!(
+            strip_click(&press, 103., 700., strip_layout_fixture()),
+            StripClick::Cancel("moved")
+        );
+
+        // Folder change, layout change, and a stale target all cancel.
+        assert_eq!(
+            strip_click(
+                &press,
+                100.,
+                700.,
+                StripLayout {
+                    generation: 8,
+                    ..strip_layout_fixture()
+                }
+            ),
+            StripClick::Cancel("folder")
+        );
+        for layout in [
+            StripLayout {
+                width: 1101.,
+                ..strip_layout_fixture()
+            },
+            StripLayout {
+                offset: 20.,
+                ..strip_layout_fixture()
+            },
+            StripLayout {
+                top: 653.,
+                ..strip_layout_fixture()
+            },
+        ] {
+            assert_eq!(
+                strip_click(&press, 100., 700., layout),
+                StripClick::Cancel("layout")
+            );
+        }
+        assert_eq!(
+            strip_click(
+                &press,
+                100.,
+                700.,
+                StripLayout {
+                    length: 3,
+                    ..strip_layout_fixture()
+                }
+            ),
+            StripClick::Cancel("target")
+        );
+        let empty = StripPress {
+            target: None,
+            ..press
+        };
+        assert_eq!(
+            strip_click(&empty, 100., 700., strip_layout_fixture()),
+            StripClick::Cancel("target")
+        );
+
+        // Release above the strip is never a click.
+        let edge = StripPress { y: 653., ..press };
+        assert_eq!(
+            strip_click(&edge, 100., 651., strip_layout_fixture()),
+            StripClick::Cancel("outside")
+        );
+    }
+
+    #[test]
+    fn explicit_open_in_flight_refuses_press_and_commit_clears_the_old_gesture() {
+        let layout = strip_layout_fixture();
+        let press = strip_press(false, 100., 700., layout, Some(3)).expect("press while idle");
+
+        // B's explicit open is in flight: pressing the strip starts no gesture.
+        assert!(
+            strip_press(true, 100., 700., layout, Some(3)).is_none(),
+            "no press while an explicit open runs"
+        );
+        assert_eq!(
+            strip_release(None, press.x, press.y, layout),
+            Err("cancelled")
+        );
+
+        // A gesture held from before B started carries B's request generation
+        // and the same layout, so it would otherwise hit the old index in B.
+        assert_eq!(
+            strip_click(&press, press.x, press.y, layout),
+            StripClick::Click(3)
+        );
+        let mut held = Some(press);
+        cancel_strip_press(&mut held, RequestKind::Explicit, true);
+        assert_eq!(
+            strip_release(held, press.x, press.y, layout),
+            Err("cancelled")
+        );
+
+        // A stale or cancelled completion is not an accepted folder commit.
+        let mut stale = Some(press);
+        cancel_strip_press(&mut stale, RequestKind::Explicit, false);
+        assert!(stale.is_some());
+        // Navigation commits keep the gesture; its own generation rules apply.
+        let mut nav = Some(press);
+        cancel_strip_press(&mut nav, RequestKind::Navigation, true);
+        assert!(nav.is_some());
+    }
+
+    #[test]
+    fn only_an_accepted_failed_navigation_revalidates_the_strip_window() {
+        use RequestKind::*;
+        assert!(navigation_failure_invalidates(true, Navigation, false));
+        assert!(!navigation_failure_invalidates(false, Navigation, false));
+        assert!(!navigation_failure_invalidates(true, Navigation, true));
+        assert!(!navigation_failure_invalidates(true, Explicit, false));
     }
 
     #[test]

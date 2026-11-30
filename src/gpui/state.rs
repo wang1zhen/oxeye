@@ -144,6 +144,11 @@ impl FolderCursor {
         }
     }
 
+    /// The committed folder order, for the preview strip's path window.
+    pub(crate) fn items(&self) -> &[PathBuf] {
+        &self.items
+    }
+
     /// One-based position and total, ready for the viewer's status label.
     pub(crate) fn position(&self) -> (usize, usize) {
         (self.current + 1, self.items.len())
