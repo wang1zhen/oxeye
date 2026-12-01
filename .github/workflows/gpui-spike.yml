@@ -1,0 +1,230 @@
+name: gpui-spike
+
+# Pass 2 oracle for the GPUI port. Branch-only: never main, tags or releases.
+# Compile+link evidence for the product binary; the legacy X11 probe below is
+# synthetic and is not proof that the production viewer window renders.
+on:
+  push:
+    branches: [omos/gpui-spike]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  # Native build+link of the GPUI-only product binary on the three shipped
+  # targets. Linux/Windows build their host arch directly; macOS reuses the
+  # known macos-15 cross-link matrix for both shipped slices.
+  gpui-build:
+    name: gpui-${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            runner: ubuntu-24.04
+            os: linux
+            target: ""
+          - name: windows-x64
+            runner: windows-2022
+            os: windows
+            target: ""
+          - name: macos-arm64
+            runner: macos-15
+            os: macos
+            target: aarch64-apple-darwin
+          - name: macos-x64
+            runner: macos-15
+            os: macos
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: matrix.os == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcursor-dev libxi-dev libxrandr-dev \
+            libfontconfig1-dev libfreetype-dev libdbus-1-dev \
+            libgl1-mesa-dev libegl1-mesa-dev \
+            xvfb xauth xdotool imagemagick \
+            libvulkan1 mesa-vulkan-drivers libegl1 libgl1 libgl1-mesa-dri libgles2 \
+            fonts-dejavu-core fontconfig fonts-noto-cjk
+
+      - uses: dtolnay/rust-toolchain@1.98.1
+        if: matrix.os != 'macos'
+
+      - uses: dtolnay/rust-toolchain@1.98.1
+        if: matrix.os == 'macos'
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: ${{ matrix.name }}
+
+      - name: Build GPUI-only viewer (locked)
+        if: matrix.os != 'macos'
+        run: cargo build --locked --no-default-features --features gpui-viewer --bin oxeye-gpui
+
+      - name: Build GPUI-only viewer for ${{ matrix.target }} (locked)
+        if: matrix.os == 'macos'
+        env:
+          # Keeps the linked Mach-O minos at 12.0 for both shipped slices.
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: cargo build --locked --no-default-features --features gpui-viewer --bin oxeye-gpui --target ${{ matrix.target }}
+
+      - name: Assert Mach-O slice and minos 12.0
+        if: matrix.os == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/debug/oxeye-gpui"
+          test -x "$BIN"
+          arches=$(lipo -archs "$BIN")
+          echo "MACHO_ARCHS name=${{ matrix.name }} arches=$arches"
+          case "${{ matrix.target }}" in
+            aarch64-*) echo "$arches" | grep -qw arm64 ;;
+            x86_64-*) echo "$arches" | grep -qw x86_64 ;;
+          esac
+          vtool -show-build "$BIN" | tee "build-info-${{ matrix.name }}.txt"
+          grep -Eq '^[[:space:]]*minos[[:space:]]+12(\.0(\.0)?)?[[:space:]]*$' "build-info-${{ matrix.name }}.txt"
+
+      # Legacy probe: two synthetic tiles, kept only as initial pixel evidence.
+      # It reuses the existing spike cache; it is not the product viewer.
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.os == 'linux'
+        with:
+          workspaces: spikes/gpui -> target
+
+      - name: Build legacy X11 probe and clipboard example
+        if: matrix.os == 'linux'
+        run: |
+          cargo build --locked --manifest-path spikes/gpui/Cargo.toml
+          cargo build --locked --manifest-path spikes/gpui/Cargo.toml --example clipboard
+
+      - name: Assert CJK font families for the probe
+        if: matrix.os == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          zh=$(fc-list :lang=zh -f '%{family}\n')
+          ja=$(fc-list :lang=ja -f '%{family}\n')
+          if [ -z "$zh" ]; then
+            echo "FONT_CHECK_FAIL reason=no_zh_family" >&2
+            exit 1
+          fi
+          if [ -z "$ja" ]; then
+            echo "FONT_CHECK_FAIL reason=no_ja_family" >&2
+            exit 1
+          fi
+          echo "FONT_CHECK_OK zh_families=$(printf '%s\n' "$zh" | sort -u | wc -l) ja_families=$(printf '%s\n' "$ja" | sort -u | wc -l)"
+
+      - name: Probe callback smoke (X11 only)
+        if: matrix.os == 'linux'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            ./spikes/gpui/target/debug/oxeye-gpui-spike --smoke 2>&1 | tee smoke.log
+          if grep -q '^GPUI_SMOKE_FAIL' smoke.log; then
+            echo "probe reported GPUI_SMOKE_FAIL" >&2
+            exit 1
+          fi
+          grep -E '^GPUI_SMOKE_OK backend=x11( |$)' smoke.log
+
+      - name: Probe independent X11 pixel check
+        if: matrix.os == 'linux'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            bash spikes/gpui/check-x11.sh ./spikes/gpui/target/debug/oxeye-gpui-spike probe-evidence
+
+      - name: Upload probe X11 evidence
+        if: always() && matrix.os == 'linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpui-x11-probe-evidence
+          path: |
+            smoke.log
+            probe-evidence/
+          if-no-files-found: ignore
+
+  # The default egui viewer must still build on the root package's declared
+  # MSRV while the same lock also carries the GPUI-only dependency closure.
+  linux-egui-msrv:
+    name: linux-egui-msrv-1.95
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libgl1-mesa-dev libegl1-mesa-dev
+
+      - uses: dtolnay/rust-toolchain@1.95.0
+
+      - name: Prove the MSRV target is cold
+        shell: bash
+        env:
+          # runner.temp is neither restored nor saved by any cache action.
+          CARGO_TARGET_DIR: ${{ runner.temp }}/egui-msrv-target
+        run: |
+          set -euo pipefail
+          if [ -e "$CARGO_TARGET_DIR" ]; then
+            echo "MSRV_COLD_FAIL reason=target_dir_exists path=$CARGO_TARGET_DIR" >&2
+            exit 1
+          fi
+          rustc +1.95.0 --version
+          cargo +1.95.0 --version | tee msrv-cargo.txt
+          grep -q '1\.95\.0' msrv-cargo.txt
+          grep -q 'name = "gpui"' Cargo.lock
+          grep -q 'name = "gpui_linux"' Cargo.lock
+          echo "MSRV_COLD_OK target=$CARGO_TARGET_DIR lock_has_gpui=true"
+
+      - name: Default egui viewer on declared MSRV
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/egui-msrv-target
+        run: cargo +1.95.0 check --locked --bin oxeye
+
+      - name: Prove the MSRV check used the cold target
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/egui-msrv-target
+        run: |
+          set -euo pipefail
+          test -d "$CARGO_TARGET_DIR/debug"
+          echo "MSRV_COLD_USED target=$CARGO_TARGET_DIR"
