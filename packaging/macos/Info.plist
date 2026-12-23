@@ -23,6 +23,6 @@
     <key>CFBundleIconFile</key>
     <string>oxeye.icns</string>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright (c) 2026 wang1zhen. MIT License.</string>
+    <string>Copyright (c) 2026 wang1zhen. WTFPL.</string>
 </dict>
 </plist>

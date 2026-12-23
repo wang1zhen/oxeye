@@ -28,4 +28,4 @@ produced with RAR 3.00 and uses the same RAR3/4 reader family.
 7z fixtures are generated in the Rust unit tests using `sevenz-rust2 0.25.0`'s
 pure-Rust writer. Their payloads are project-created byte strings or a generated
 tiny PNG; no external files/programs are needed. The test code and synthetic
-payloads use Oxeye's MIT license. No UnRAR/native RAR code is included or run.
+payloads use Oxeye's WTFPL license. No UnRAR/native RAR code is included or run.

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Oxeye is distributed under the MIT License; see [`LICENSE`](LICENSE).
+Oxeye is distributed under the WTFPL; see [`LICENSE`](LICENSE).
 
 Release binaries link the following archive-reading crates:
 

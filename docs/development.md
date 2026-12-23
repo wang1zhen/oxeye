@@ -134,7 +134,7 @@ bindings.
 `[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)` lists the archive crates shipped in release binaries:
 `zip` (MIT), `rars` (Apache-2.0), and `sevenz-rust2` (Apache-2.0). It points to
 the RAR fixture provenance and license under `tests/fixtures/archives/`; no
-UnRAR or native RAR code is included. The application LICENSE remains MIT. The
+UnRAR or native RAR code is included. The application LICENSE is WTFPL. The
 notice file is packaged in deb/AppImage docs, DMG `Resources`, and the MSI as a
 separate single-file component.
 
@@ -458,7 +458,7 @@ authoring. Keep the checked-in MSI UpgradeCode unchanged between releases.
 Outputs in `dist/`:
 
 - `oxeye-0.3.0-windows-x86_64.msi` — per-machine Program Files install, Start
-  Menu shortcut, MIT license UI, and separate single-file third-party notices
+  Menu shortcut, WTFPL license UI, and separate single-file third-party notices
   component. Static CRT build; dumpbin checks for VC++ runtime imports.
 - `oxeye-0.3.0-macos-universal.dmg` — `Oxeye.app` plus `/Applications` link,
   macOS 11.0 minimum, ad-hoc signed; `Resources/` contains `LICENSE` and
