@@ -23,6 +23,8 @@ pub(super) struct Cell {
 }
 
 enum Done {
+    /// The first picture of an archive chosen for a cell.
+    Added(usize, Result<SourceRef, String>),
     Loaded(usize, SourceRef, Result<RgbaImage, String>),
     Preview(RgbaImage),
     Saved(PathBuf, Result<(), String>),
@@ -288,21 +290,22 @@ impl Oxeye {
 
     /// A dropped or picked file: one picture, or an archive's first page.
     pub(super) fn add_collage_file(&mut self, index: usize, path: PathBuf, ctx: &Ctx) {
-        let source = if model::supported_path(&path) {
-            Ok(SourceRef::file(&path))
-        } else {
-            catalog_for(&path).and_then(|catalog| {
-                let first = catalog.items.into_iter().next();
-                first.ok_or_else(|| self.text().no_images.to_owned())
-            })
-        };
-        match source {
-            Ok(source) => self.fill_collage_cell(index, source, ctx),
-            Err(error) => {
-                let message = self.text().could_not_add(&error);
-                self.set_feedback(FeedbackKind::Error, message, ctx);
-            }
+        if model::supported_path(&path) {
+            self.fill_collage_cell(index, SourceRef::file(&path), ctx);
+            return;
         }
+        // Listing an archive can take a while.
+        let nothing = self.text().no_images;
+        let sender = self.collage.sender.clone();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let first = catalog_for(&path).and_then(|catalog| {
+                let first = catalog.items.into_iter().next();
+                first.ok_or_else(|| nothing.to_owned())
+            });
+            let _ = sender.send(Done::Added(index, first));
+            repaint.request_repaint();
+        });
     }
 
     /// Where the canvas is drawn, and window points per output pixel.
@@ -472,6 +475,11 @@ impl Oxeye {
     pub(super) fn poll_collage(&mut self, ctx: &Ctx) {
         while let Ok(done) = self.collage.receiver.try_recv() {
             match done {
+                Done::Added(index, Ok(source)) => self.fill_collage_cell(index, source, ctx),
+                Done::Added(_, Err(error)) => {
+                    let message = self.text().could_not_add(&error);
+                    self.set_feedback(FeedbackKind::Error, message, ctx);
+                }
                 Done::Loaded(index, source, result) => {
                     self.collage.loading = false;
                     let cell = &mut self.collage.cells[index];
@@ -741,5 +749,19 @@ mod tests {
             app.feedback.notice.as_ref().unwrap().kind,
             FeedbackKind::Error
         );
+
+        // An archive is listed in the background and gives its first picture.
+        let book = directory.path().join("book.cbz");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&book).unwrap());
+        writer
+            .start_file("page.png", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut writer, &png_of(40, 30, 50)).unwrap();
+        writer.finish().unwrap();
+        app.add_collage_file(0, book, &ctx);
+        wait_until(|| {
+            app.poll_collage(&ctx);
+            app.collage.cells[0].image.is_some()
+        });
     }
 }

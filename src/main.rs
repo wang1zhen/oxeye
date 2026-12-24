@@ -25,6 +25,34 @@ mod ui_state;
 mod ui_text;
 mod viewer;
 
+/// Puts what GPUI and the graphics stack report on stderr. Without it a
+/// rendering failure is just an empty window. `OXEYE_LOG=info` shows more.
+struct Stderr;
+
+impl log::Log for Stderr {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        use std::io::Write;
+        // Not `eprintln!`: a closed stderr must not take the viewer down.
+        let _ = writeln!(
+            std::io::stderr(),
+            "oxeye: {} {}: {}",
+            record.level(),
+            record.target(),
+            record.args()
+        );
+    }
+
+    fn flush(&self) {}
+}
+
 fn main() {
+    let level = std::env::var("OXEYE_LOG").ok();
+    let level = level.and_then(|level| level.parse().ok());
+    log::set_max_level(level.unwrap_or(log::LevelFilter::Warn));
+    let _ = log::set_logger(&Stderr);
     app::run(std::env::args_os().nth(1).map(std::path::PathBuf::from));
 }

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
-A lightweight desktop image viewer and editor built with Rust and egui. It focuses on fast folder browsing, large-image viewing, quick crop/rotate/flip edits, and a minimal cross-platform UI.
+A lightweight desktop image viewer and editor built with Rust and GPUI. It focuses on fast folder browsing, large-image viewing, quick crop/rotate/flip edits, collages, and a minimal cross-platform UI.
 
 ## Features
 
@@ -11,7 +11,9 @@ A lightweight desktop image viewer and editor built with Rust and egui. It focus
 - Large images shown with original detail, using tiled rendering.
 - Zoom, pan, fit-to-window, actual size, 90° rotation, and fullscreen.
 - Lightweight, non-destructive editing: crop with aspect presets, rotate, flip, and undo. The preview updates before anything is written.
-- Overwrite the original with explicit confirmation, or use Save As for PNG/JPEG/WebP/BMP. Writes are atomic; a failed save leaves the original untouched.
+- Overwrite the original with explicit confirmation, or use Save As for PNG/JPEG/WebP/BMP/GIF. Writes are atomic; a failed save leaves the original untouched.
+- Edit animated GIFs: crop, rotate, and flip every frame at once, keeping timing and looping.
+- Collages: 2, 3, or 4 cells or your own columns, with gap, background, and per-picture fit, zoom, and rotation.
 - Copy the current image to the clipboard.
 - Right-to-left Book mode with paired pages, automatic wide-page detection, and `W` override.
 - Resume reading progress in archives.
@@ -20,23 +22,26 @@ A lightweight desktop image viewer and editor built with Rust and egui. It focus
 
 ## Editing and saving
 
-- Editing supports single static PNG, JPEG, WebP, and BMP images, including archive members (saved as a copy only). GIF, TIFF, and ICO stay read-only; Oxeye rejects editing them instead of silently flattening an animation or multi-page file to one still frame.
+- Editing supports PNG, JPEG, WebP, BMP, and GIF images, including archive members (saved as a copy only). TIFF and ICO stay read-only; Oxeye rejects editing them instead of silently flattening a multi-page file.
+- Edits to an animated GIF apply to every frame. GIF frames hold up to 255 colors here; frames with more are reduced, and soft transparency becomes hard. The save dialog says so.
+- `G` opens a collage of the current picture and the ones after it. Drag to move a picture in its cell, scroll to zoom. A collage is always saved as a new file.
 - Enter editing with `C`; the current display rotation is baked in once, and exiting restores the original image and direction. Crop presets are Free, 1:1, 4:3, 3:2, 16:9, and Original.
 - `Ctrl`/`Cmd`+`S` overwrites the original only after a confirmation that names the full path and target format. `Ctrl`/`Cmd`+`Shift`+`S` writes a copy; an unknown extension is an error, not a guessed format.
 - Overwriting uses a same-directory temporary file, `fsync`, and an atomic rename. Cancelling or failing a save leaves the original bytes and permissions unchanged.
-- EXIF, ICC/XMP metadata, and animation are not preserved. JPEG is re-encoded lossily (quality defaults to 90); WebP is written lossless and may become larger.
+- EXIF and ICC/XMP metadata are not preserved. JPEG is re-encoded lossily (quality defaults to 90); WebP is written lossless and may become larger.
 
 ## Roadmap
 
-Released in 0.3.0: lightweight editing, atomic overwrite, and Save As. Still planned: template-based collage and animated GIF editing. See [docs/roadmap.md](docs/roadmap.md) for details and current status.
+Collages and animated GIF editing are done and ship with 0.4.0, which is not released yet. See [docs/roadmap.md](docs/roadmap.md) for details and current status.
 
 ## Download
 
 Installers are distributed through [GitHub Releases](https://github.com/wang1zhen/oxeye/releases).
-Windows MSI is unsigned and may trigger SmartScreen. macOS DMG has only an ad-hoc
+Windows MSI is unsigned and may trigger SmartScreen. The macOS DMG
+(macOS 12 or later from 0.4.0) has only an ad-hoc
 signature (no Developer ID/notarization): use right-click **Open** or allow it in System Settings if Gatekeeper blocks it.
 Linux x86_64 packages target Ubuntu 22.04 / glibc 2.35 or newer; AppImage still needs
-host OpenGL/EGL, X11/Wayland libraries, and a desktop portal.
+a host Vulkan driver (or EGL with OpenGL ES), X11/Wayland libraries, and a desktop portal.
 Third-party notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Quick start
@@ -49,8 +54,8 @@ Without a path, Oxeye opens an empty window. Use Open, `Ctrl`/`Cmd`+`O`, or drop
 
 ## Formats
 
-- Writable after editing: PNG, JPEG, WebP, and BMP.
-- Read-only: GIF (animation), TIFF, and ICO. They cannot be edited or overwritten in this version; animated GIF editing is not silently downgraded to a still frame.
+- Writable after editing: PNG, JPEG, WebP, BMP, and GIF (animated too). Oxeye asks before saving an animation in a still format.
+- Read-only: TIFF and ICO.
 - Archives: CBZ/ZIP, CBR/RAR, and CB7/7z are read as virtual folders without extracting files. Members can be edited into a new copy via Save As, but cannot be overwritten in place.
 - Solid RAR/7z pages may require decoding earlier pages. Progress fingerprints use archive path, length, and modification time, so same-metadata replacements can be missed.
 
@@ -70,15 +75,16 @@ Without a path, Oxeye opens an empty window. Use Open, `Ctrl`/`Cmd`+`O`, or drop
 | Enter editing and crop | `C` |
 | Apply / cancel crop | `Enter` / `Esc` |
 | Flip horizontally / vertically | `X` / `Y` |
+| Open / close collage | `G` |
 | Undo edit | `Ctrl`+`Z` / `Cmd`+`Z` |
 | Save (overwrite, with confirmation) | `Ctrl`+`S` / `Cmd`+`S` |
 | Save As | `Ctrl`+`Shift`+`S` / `Cmd`+`Shift`+`S` |
 | Fullscreen | `F11` or `Alt`+`Enter` |
 | Settings | `Ctrl`+`,` / `Cmd`+`,` |
-| Quit | `Ctrl`+`W` / `Cmd`+`W` |
+| Quit | `Ctrl`+`W` or `Ctrl`+`Q` (`Cmd` on macOS) |
 
 `Esc` closes Settings, then cancels a crop selection, then leaves editing, then cancels queued navigation, then leaves fullscreen. Full keyboard details: [docs/development.md](docs/development.md#keyboard-map).
 
 ## Build
 
-Rust 1.95 or newer; tested with Rust 1.99. Oxeye runs on Linux, macOS, and Windows, and CI passes on all three platforms. Platform packages and build details are in [docs/development.md](docs/development.md#platform-prerequisites).
+Rust 1.98 or newer; the first build fetches GPUI from GitHub. Oxeye runs on Linux, macOS 12+, and Windows. Platform packages and build details are in [docs/development.md](docs/development.md#platform-prerequisites).

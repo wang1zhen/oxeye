@@ -5,9 +5,9 @@ Push-Location $root
 $oldToolchain = $env:RUSTUP_TOOLCHAIN
 $oldRustflags = $env:RUSTFLAGS
 try {
-    $env:RUSTUP_TOOLCHAIN = "1.95.0"
+    $env:RUSTUP_TOOLCHAIN = "1.98.1"
     $env:RUSTFLAGS = "-C target-feature=+crt-static"
-    rustup target add --toolchain 1.95.0 x86_64-pc-windows-msvc
+    rustup target add --toolchain 1.98.1 x86_64-pc-windows-msvc
     cargo build --release --locked --target x86_64-pc-windows-msvc
 
     # Check imports rather than assuming crt-static removed the VC++ runtime dependency.
@@ -33,7 +33,7 @@ try {
     & $wix build --acceptEula wix7 -arch x64 `
         -ext WixToolset.UI.wixext/7.0.1 `
         -d "SourceDir=$root" `
-        -o "dist/oxeye-0.3.0-windows-x86_64.msi" `
+        -o "dist/oxeye-0.4.0-windows-x86_64.msi" `
         "packaging/windows/main.wxs"
 } finally {
     $env:RUSTUP_TOOLCHAIN = $oldToolchain

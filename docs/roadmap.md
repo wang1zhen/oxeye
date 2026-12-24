@@ -1,5 +1,18 @@
 # Roadmap
 
+## Unreleased: 0.4.0
+
+- The GPUI application replaces egui; there is one binary and no egui code or
+  dependency left. Existing behaviour is kept. macOS now needs version 12.
+- Template collage: 2/3/4-cell and custom column layouts, gap and background
+  colour, per-cell fit/crop/rotate, export to a new file.
+- Animated GIF editing: crop, rotate, and flip every frame, then palette
+  quantization where needed and frame differencing.
+- Not tagged or released. The remaining checks need real hardware; see
+  [development notes](development.md#verification).
+
+There is no further planned milestone.
+
 ## Released
 
 **v0.3.0** — 2026-11-18
@@ -62,22 +75,6 @@
 - Windows MSI, macOS universal DMG, Linux deb/AppImage.
 - Release: https://github.com/wang1zhen/oxeye/releases/tag/v0.1.0
 
-## Next: collage and animated GIF editing
-
-Planned, not implemented:
-
-- Template-based collage: 2/3/4-cell and custom column layouts, gap and
-  background color, per-cell fit/crop/rotate, then export.
-- Animated GIF editing: an indexed-frame pipeline with quantization and frame
-  differencing. The intended reference flow is ImageMagick
-  `CoalesceImages` → `SetImageType(PaletteType)` → `OptimizeImageLayers`.
-  It is not in 0.3.0 because palette quality, output size, and implementation
-  complexity need a dedicated pass; shipping a poor re-encode would violate the
-  "no silent downgrade" rule.
-
-Keep the editor non-destructive by default: original files are not modified
-unless the user explicitly chooses overwrite, and writes are atomic.
-
 ## Deliberately out of scope
 
 - Full layer editor, filters/color grading, video, cloud sync, plugin system.
@@ -88,10 +85,9 @@ unless the user explicitly chooses overwrite, and writes are atomic.
 
 ## Known limits
 
-- GIF, TIFF, ICO, and archive members cannot be edited; GIF animation editing is
-  not silently downgraded to a still frame.
-- Template collage is deferred.
-- Editing drops EXIF, ICC/XMP, and animation. JPEG overwrite is a lossy
+- TIFF and ICO cannot be edited, and archive members only saved as a copy.
+- GIF edits apply to every frame; frames cannot be added, removed, or retimed.
+- Editing drops EXIF and ICC/XMP. JPEG overwrite is a lossy
   re-encode; WebP is lossless-only and may grow.
 - The atomic write does not fsync the parent directory, so a power loss right
   after rename may not guarantee persistence.
@@ -103,6 +99,6 @@ unless the user explicitly chooses overwrite, and writes are atomic.
 - Length+mtime archive fingerprints can miss same-metadata replacements.
 - Per-image, thumbnail, preload and progress limits are not a whole-process
   RSS cap.
-- Windows/macOS CI passes, but native GUI interaction on those platforms is
+- Native GUI interaction on Windows and macOS is
   not verified.
 - Clipboard backend success cannot be detected; failed copies are silent.

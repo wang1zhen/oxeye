@@ -193,6 +193,8 @@ struct Shell {
     dialog_open: bool,
     /// Where the strip was laid out last.
     strip: Rect,
+    /// The window is too low for the collage tools and the strip together.
+    short: bool,
     started: Instant,
 }
 
@@ -450,6 +452,7 @@ impl Shell {
             clipboard: None,
             dialog_open: false,
             strip: Rect::NOTHING,
+            short: false,
             started: Instant::now(),
         }
     }
@@ -750,7 +753,8 @@ impl Shell {
         };
         bar(palette)
             .border_t_1()
-            .child(
+            // None of these act on a collage.
+            .children((!app.collage.open).then(|| {
                 row()
                     .child(
                         button("previous", text.prev, text.prev_tooltip)
@@ -821,8 +825,8 @@ impl Shell {
                         button("rotate-left", text.rotate_left, text.rotate_left_tooltip)
                             .enabled(can_rotate)
                             .on(palette, cx, perform(Action::RotateLeft)),
-                    ),
-            )
+                    )
+            }))
             .child(
                 div()
                     .mt(px(6.))
@@ -1212,13 +1216,17 @@ impl Shell {
                 .gap(px(6.))
                 .child(first)
                 .child(second)
-                .child(label(text.collage_hint, 11., palette.muted))
+                .when(!self.short, |bar| {
+                    bar.child(label(text.collage_hint, 11., palette.muted))
+                })
                 .into_any_element(),
         )
     }
 
     fn strip_shown(&self) -> bool {
-        self.app.settings.thumbnails_visible && self.app.edit_ui.is_none()
+        self.app.settings.thumbnails_visible
+            && self.app.edit_ui.is_none()
+            && !(self.short && self.app.collage.open)
     }
 
     /// Brings thumbnail requests and their textures in line with the strip.
@@ -2068,6 +2076,7 @@ impl Render for Shell {
         self.ctx.begin_frame();
         self.ctx.set_pixels_per_point(window.scale_factor());
         self.app.fullscreen = window.is_fullscreen();
+        self.short = window.viewport_size().height < px(560.);
         self.app.logic(&self.ctx);
         if self.app.modal_open() && !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);

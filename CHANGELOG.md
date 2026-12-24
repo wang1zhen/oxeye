@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0 — unreleased
+
+- The interface now runs on GPUI instead of egui: Vulkan/OpenGL ES on Linux,
+  Metal on macOS, Direct3D 11 on Windows. Features, shortcuts, settings, and
+  reading progress carry over. File dialogs on Linux use the desktop portal.
+- Collage (`G`): 2, 3, or 4 cells or your own columns, with gap, background,
+  canvas shape and size. Each picture can be fitted, filled, zoomed, moved, and
+  turned. Saves a new PNG/JPEG/WebP/BMP and never replaces a source picture.
+- Animated GIFs can be edited: crop, rotate, and flip apply to every frame, and
+  timing and looping are kept. Frames store only what changed. Colours stay
+  exact up to 255; beyond that they are reduced, and the save dialog says so.
+- Saving an animation as a still format asks first instead of quietly keeping
+  one frame.
+- Dragging right after entering crop draws a new selection.
+- `Ctrl`/`Cmd`+`Q` also closes the window. Large folders and archives open
+  without freezing the window.
+
+### Requirements
+
+- macOS 12 or later (was 11). Building needs Rust 1.98.
+- Linux needs a Vulkan driver, or EGL with OpenGL ES.
+
 ## 0.3.0 — 2026-11-18
 
 - Lightweight, non-destructive editing for single static PNG/JPEG/WebP/BMP
