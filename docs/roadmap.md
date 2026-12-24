@@ -11,7 +11,41 @@
 - Not tagged or released. The remaining checks need real hardware; see
   [development notes](development.md#verification).
 
-There is no further planned milestone.
+## Next
+
+Each milestone ships on its own, and later ones may be reordered.
+
+**0.4.1 — solid on every platform**
+
+- Fix what real-hardware checks on Windows, macOS, and Linux turn up.
+- No empty window on Ubuntu 22.04 without a GPU driver: fall back to OpenGL ES.
+- Undo and switching large images no longer stall the window.
+- CI opens a real window on all three platforms and checks what was drawn.
+
+**0.5.0 — saving loses nothing by surprise**
+
+- Keep EXIF, XMP, and ICC profiles when saving, with the orientation tag
+  corrected. An option removes location and other metadata instead.
+- Show images with an embedded colour profile in their real colours.
+- Offer lossless JPEG rotation and flips where the dimensions allow it.
+
+**0.6.0 — looking after a folder**
+
+- Move to trash, always with a confirmation, and rename.
+- Sort by name, date, or size.
+- Read AVIF, if a decoder fits all three platforms without system libraries.
+
+**0.7.0 — more from GIFs and collages**
+
+- Delete, reorder, and retime GIF frames; make a GIF from selected images.
+- Save a collage arrangement and open it again.
+
+**1.0.0 — easy to install and trust**
+
+- Signed Windows installer; signed and notarized macOS app. Both need paid
+  certificates.
+- Packages for winget, Homebrew, and the AUR.
+- Settings and progress files keep working across 1.x versions.
 
 ## Released
 
