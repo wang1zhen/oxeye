@@ -3,7 +3,7 @@
 //! No GPUI types live here. The GPUI bin compiles this file beside the shared
 //! `model`/`viewer` modules, so decoding and tiling stay identical to egui.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -30,18 +30,17 @@ pub(crate) struct StaticImage {
 ///
 /// GIFs yield their first composited frame. Format detection, size limits and
 /// path validation all stay in `model`; nothing is read or written here.
-pub(crate) fn load_static(path: &Path, cancel: &AtomicBool) -> Result<StaticImage, String> {
-    let media =
-        crate::model::load_media_for_source(&SourceRef::file(path), cancel, DecodePurpose::Still)?;
+pub(crate) fn load_static(source: &SourceRef, cancel: &AtomicBool) -> Result<StaticImage, String> {
+    let media = crate::model::load_media_for_source(source, cancel, DecodePurpose::Still)?;
     let frame = media
         .frames
         .into_iter()
         .next()
-        .ok_or_else(|| format!("{}: no frame", path.display()))?;
+        .ok_or_else(|| format!("{}: no frame", source.display()))?;
     // Decoding can finish just after a cancel arrives; refuse the result here
     // rather than publishing pixels the caller no longer wants.
     if cancel.load(Ordering::Relaxed) {
-        return Err(format!("{}: cancelled", path.display()));
+        return Err(format!("{}: cancelled", source.display()));
     }
     let tiles = viewer::tile_layout_capped(frame.pixels.width(), frame.pixels.height(), TILE_CAP);
     Ok(StaticImage {
@@ -102,50 +101,62 @@ impl LoadGeneration {
     }
 }
 
-/// Ordered still images beside one opened file, with a 1-based position.
+/// Ordered still sources beside one opened file or inside one archive.
 ///
-/// Built by the caller's background worker. Paths are absolute but not
-/// canonicalized; names and order come from `model::sibling_images`, so only
-/// stills in that one directory are listed and archives are never scanned.
+/// Built by the caller's background worker. Ordinary images keep the
+/// `model::sibling_images` directory order; archives use the shared catalog so
+/// members keep their entry identity, archive fingerprint and natural order.
 ///
 /// Callers may select a navigation target when they start its load: a later
 /// decode failure keeps the old pixels without rolling this cursor back.
 #[derive(Debug)]
 pub(crate) struct FolderCursor {
-    items: Vec<PathBuf>,
+    items: Vec<SourceRef>,
     current: usize,
 }
 
 impl FolderCursor {
-    /// `None` when the input has no supported image extension.
+    /// Unsupported inputs are `Ok(None)`; a bad archive is an error.
     ///
     /// A directory that cannot be listed, or that no longer holds the opened
-    /// file, degrades to that file alone. A corrupt candidate in a readable
-    /// directory stays listed, so the viewer can navigate past it.
-    pub(crate) fn open(path: &Path) -> Option<Self> {
-        if !crate::model::supported_path(path) {
-            return None;
+    /// image, degrades to that file alone. A corrupt candidate in a readable
+    /// directory stays listed, so the viewer can navigate past it. An archive
+    /// never degrades to its container path: an empty or unreadable catalogue
+    /// is an error the caller must show.
+    pub(crate) fn open(path: &Path) -> Result<Option<Self>, String> {
+        if crate::model::source::archive_kind(path).is_some() {
+            let catalog = crate::model::source::catalog_for(path)?;
+            if catalog.items.is_empty() {
+                return Err(format!("{}: archive has no images", path.display()));
+            }
+            return Ok(Some(Self {
+                items: catalog.items,
+                current: 0,
+            }));
         }
-        let anchor = SourceRef::file(path).path().to_path_buf();
-        let items = match crate::model::sibling_images(&anchor) {
-            Ok(items) => items,
-            Err(_) => return Some(Self::alone(anchor)),
+        if !crate::model::supported_path(path) {
+            return Ok(None);
+        }
+        let anchor = SourceRef::file(path);
+        let items: Vec<SourceRef> = match crate::model::sibling_images(anchor.path()) {
+            Ok(items) => items.into_iter().map(SourceRef::File).collect(),
+            Err(_) => return Ok(Some(Self::alone(anchor))),
         };
         let Some(current) = items.iter().position(|item| item == &anchor) else {
-            return Some(Self::alone(anchor));
+            return Ok(Some(Self::alone(anchor)));
         };
-        Some(Self { items, current })
+        Ok(Some(Self { items, current }))
     }
 
-    fn alone(anchor: PathBuf) -> Self {
+    fn alone(anchor: SourceRef) -> Self {
         Self {
             items: vec![anchor],
             current: 0,
         }
     }
 
-    /// The committed folder order, for the preview strip's path window.
-    pub(crate) fn items(&self) -> &[PathBuf] {
+    /// The committed order, for the preview strip's source window.
+    pub(crate) fn items(&self) -> &[SourceRef] {
         &self.items
     }
 
@@ -154,16 +165,15 @@ impl FolderCursor {
         (self.current + 1, self.items.len())
     }
 
-    /// The item `step` places away, or `None` past either end; never wraps.
-    pub(crate) fn target(&self, step: isize) -> Option<PathBuf> {
+    /// The source `step` places away, or `None` past either end; never wraps.
+    pub(crate) fn target(&self, step: isize) -> Option<SourceRef> {
         let index = self.current.checked_add_signed(step)?;
         self.items.get(index).cloned()
     }
 
-    /// Selects an absolute file item; a path outside the listing changes nothing.
-    pub(crate) fn select(&mut self, path: &Path) -> bool {
-        let path = SourceRef::file(path);
-        let Some(index) = self.items.iter().position(|item| item == path.path()) else {
+    /// Selects a listed source by full identity; anything else changes nothing.
+    pub(crate) fn select(&mut self, source: &SourceRef) -> bool {
+        let Some(index) = self.items.iter().position(|item| item == source) else {
             return false;
         };
         self.current = index;
@@ -186,8 +196,22 @@ mod tests {
         path
     }
 
+    fn still(path: &Path) -> SourceRef {
+        SourceRef::file(path)
+    }
+
     fn load(path: &Path) -> StaticImage {
-        load_static(path, &AtomicBool::new(false)).unwrap()
+        load_static(&still(path), &AtomicBool::new(false)).unwrap()
+    }
+
+    fn png_bytes(dir: &Path, width: u32, height: u32) -> Vec<u8> {
+        std::fs::read(write_png(
+            dir,
+            &format!("member-{width}x{height}.png"),
+            width,
+            height,
+        ))
+        .unwrap()
     }
 
     #[test]
@@ -211,8 +235,14 @@ mod tests {
         let broken = dir.path().join("broken.png");
         std::fs::write(&broken, b"not an image").unwrap();
 
-        assert!(load_static(&broken, &AtomicBool::new(false)).is_err());
-        assert!(load_static(&dir.path().join("missing.png"), &AtomicBool::new(false)).is_err());
+        assert!(load_static(&still(&broken), &AtomicBool::new(false)).is_err());
+        assert!(
+            load_static(
+                &still(&dir.path().join("missing.png")),
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -220,7 +250,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = write_png(dir.path(), "small.png", 2, 2);
 
-        let err = load_static(&path, &AtomicBool::new(true)).unwrap_err();
+        let err = load_static(&still(&path), &AtomicBool::new(true)).unwrap_err();
 
         assert!(err.contains("cancelled"), "{err}");
     }
@@ -287,15 +317,13 @@ mod tests {
     }
 
     fn folder(path: &Path) -> FolderCursor {
-        FolderCursor::open(path).expect("supported image opens a folder cursor")
+        FolderCursor::open(path)
+            .expect("supported input opens a folder cursor")
+            .expect("supported input is not unsupported")
     }
 
     fn names(cursor: &FolderCursor) -> Vec<String> {
-        cursor
-            .items
-            .iter()
-            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
-            .collect()
+        cursor.items.iter().map(SourceRef::display_name).collect()
     }
 
     #[test]
@@ -308,7 +336,11 @@ mod tests {
         std::fs::write(dir.path().join("book.zip"), b"").unwrap();
         std::fs::create_dir(dir.path().join("dir.png")).unwrap();
 
-        let baseline = crate::model::sibling_images(&anchor).unwrap();
+        let baseline: Vec<SourceRef> = crate::model::sibling_images(&anchor)
+            .unwrap()
+            .into_iter()
+            .map(SourceRef::File)
+            .collect();
         let cursor = folder(&anchor);
 
         assert_eq!(
@@ -316,7 +348,10 @@ mod tests {
             "same names and paths as the baseline"
         );
         assert_eq!(names(&cursor), ["10.png", "2.png", "a.png"]);
-        let index = baseline.iter().position(|path| path == &anchor).unwrap();
+        let index = baseline
+            .iter()
+            .position(|item| item == &still(&anchor))
+            .unwrap();
         assert_eq!(cursor.position(), (index + 1, 3));
         assert_eq!(cursor.target(-1), Some(baseline[index - 1].clone()));
         assert_eq!(cursor.target(1), Some(baseline[index + 1].clone()));
@@ -331,11 +366,11 @@ mod tests {
         let mut cursor = folder(&first);
 
         assert_eq!(cursor.position(), (1, 3));
-        assert_eq!(cursor.target(0), Some(first.clone()));
+        assert_eq!(cursor.target(0), Some(still(&first)));
         assert_eq!(cursor.target(-1), None);
         assert_eq!(cursor.target(isize::MIN), None);
 
-        assert!(cursor.select(&last));
+        assert!(cursor.select(&still(&last)));
         assert_eq!(cursor.position(), (3, 3));
         assert_eq!(cursor.target(1), None);
         assert_eq!(cursor.target(isize::MAX), None);
@@ -351,13 +386,13 @@ mod tests {
         let mut cursor = folder(&corrupt);
 
         assert_eq!(cursor.position(), (2, 3));
-        assert_eq!(cursor.target(-1), Some(first.clone()));
-        assert_eq!(cursor.target(1), Some(last.clone()));
+        assert_eq!(cursor.target(-1), Some(still(&first)));
+        assert_eq!(cursor.target(1), Some(still(&last)));
 
-        assert!(cursor.select(&first));
+        assert!(cursor.select(&still(&first)));
         assert_eq!(cursor.position(), (1, 3));
-        assert!(!cursor.select(&dir.path().join("missing.png")));
-        assert!(!cursor.select(&dir.path().join("notes.txt")));
+        assert!(!cursor.select(&still(&dir.path().join("missing.png"))));
+        assert!(!cursor.select(&still(&dir.path().join("notes.txt"))));
         assert_eq!(cursor.position(), (1, 3));
     }
 
@@ -370,8 +405,8 @@ mod tests {
         assert_eq!(cursor.position(), (1, 1));
         assert_eq!(cursor.target(-1), None);
         assert_eq!(cursor.target(1), None);
-        assert!(cursor.select(&only));
-        assert!(!cursor.select(&dir.path().join("other.png")));
+        assert!(cursor.select(&still(&only)));
+        assert!(!cursor.select(&still(&dir.path().join("other.png"))));
     }
 
     #[test]
@@ -382,9 +417,12 @@ mod tests {
         let archive = dir.path().join("book.cbz");
         std::fs::write(&archive, b"").unwrap();
 
-        assert!(FolderCursor::open(&text).is_none());
-        assert!(FolderCursor::open(&archive).is_none());
-        let vanished = FolderCursor::open(&dir.path().join("missing.png")).unwrap();
+        assert!(matches!(FolderCursor::open(&text), Ok(None)));
+        // A bad archive is an error, never an ordinary container-path image.
+        assert!(FolderCursor::open(&archive).is_err());
+        let vanished = FolderCursor::open(&dir.path().join("missing.png"))
+            .unwrap()
+            .expect("supported extension still yields a cursor");
         assert_eq!(vanished.position(), (1, 1));
         assert_eq!(vanished.target(1), None);
     }
@@ -407,7 +445,7 @@ mod tests {
         let cursor = folder(&path);
         std::fs::set_permissions(dir.path(), permissions).unwrap();
 
-        assert_eq!(cursor.items, vec![path]);
+        assert_eq!(cursor.items, vec![still(&path)]);
         assert_eq!(cursor.position(), (1, 1));
         assert_eq!(cursor.target(1), None);
     }
@@ -426,9 +464,117 @@ mod tests {
 
         let cursor = folder(&link);
 
-        assert_eq!(cursor.items, vec![link]);
+        assert_eq!(cursor.items, vec![still(&link)]);
         assert_eq!(cursor.position(), (1, 1));
         assert_eq!(cursor.target(-1), None);
         assert_eq!(cursor.target(1), None);
+    }
+
+    fn write_cbz(dir: &Path, entries: &[(&str, &[u8])]) -> PathBuf {
+        let path = dir.join("comic.cbz");
+        crate::model::source::test_support::write_zip(&path, entries);
+        path
+    }
+
+    #[test]
+    fn archive_catalog_navigates_natural_member_order_and_loads_the_first_frame() {
+        let dir = TempDir::new().unwrap();
+        let page1 = png_bytes(dir.path(), 1, 1);
+        let page2 = png_bytes(dir.path(), 2, 2);
+        let page5 = b"not an image".as_slice();
+        let page10 = png_bytes(dir.path(), 3, 3);
+        let path = write_cbz(
+            dir.path(),
+            &[
+                ("page10.png", page10.as_slice()),
+                ("page5.png", page5),
+                ("page2.png", page2.as_slice()),
+                ("page1.png", page1.as_slice()),
+            ],
+        );
+
+        let mut cursor = folder(&path);
+
+        assert_eq!(
+            names(&cursor),
+            ["page1.png", "page2.png", "page5.png", "page10.png"]
+        );
+        assert!(cursor.items().iter().all(SourceRef::is_archive));
+        assert_eq!(cursor.position(), (1, 4));
+        assert_eq!(cursor.target(-1), None);
+        // The container path itself is not a member identity.
+        assert!(!cursor.select(&still(&path)));
+
+        let image = load_static(&cursor.items()[0], &AtomicBool::new(false)).unwrap();
+        assert_eq!(image.pixels.dimensions(), (1, 1));
+
+        let second = cursor.target(1).unwrap();
+        assert_eq!(second.display_name(), "page2.png");
+        assert!(cursor.select(&second));
+        assert_eq!(cursor.position(), (2, 4));
+        // A corrupt member stays navigable; only its decode fails.
+        let broken = cursor.target(1).unwrap();
+        assert_eq!(broken.display_name(), "page5.png");
+        assert!(cursor.select(&broken));
+        assert!(load_static(&broken, &AtomicBool::new(false)).is_err());
+        assert_eq!(cursor.target(1).unwrap().display_name(), "page10.png");
+    }
+
+    #[test]
+    fn archive_members_with_the_same_basename_stay_distinct() {
+        let dir = TempDir::new().unwrap();
+        let first = png_bytes(dir.path(), 2, 2);
+        let second = png_bytes(dir.path(), 3, 3);
+        let path = write_cbz(
+            dir.path(),
+            &[
+                ("a/page.png", first.as_slice()),
+                ("b/page.png", second.as_slice()),
+            ],
+        );
+        let mut cursor = folder(&path);
+
+        assert_eq!(names(&cursor), ["page.png", "page.png"]);
+        let first = cursor.items()[0].clone();
+        let second = cursor.items()[1].clone();
+        assert_ne!(first, second, "full member identity differs");
+
+        assert!(cursor.select(&second));
+        assert_eq!(cursor.position(), (2, 2));
+        assert!(cursor.select(&first));
+        assert_eq!(cursor.position(), (1, 2));
+    }
+
+    #[test]
+    fn empty_and_bad_archives_are_errors_not_plain_files() {
+        let dir = TempDir::new().unwrap();
+        let empty = write_cbz(dir.path(), &[("notes.txt", b"x")]);
+        assert!(FolderCursor::open(&empty).is_err());
+
+        let bad = dir.path().join("bad.cbz");
+        std::fs::write(&bad, b"not a zip").unwrap();
+        assert!(FolderCursor::open(&bad).is_err());
+    }
+
+    #[test]
+    fn replaced_archive_container_is_rejected_before_use() {
+        let dir = TempDir::new().unwrap();
+        let page = png_bytes(dir.path(), 2, 2);
+        let path = write_cbz(dir.path(), &[("page.png", page.as_slice())]);
+        let cursor = folder(&path);
+        let member = cursor.items()[0].clone();
+        assert!(crate::model::source::archive_is_current(&member));
+
+        // A longer rewrite changes the container fingerprint captured at open.
+        let mut longer = page.clone();
+        longer.extend([0; 64]);
+        write_cbz(dir.path(), &[("page.png", longer.as_slice())]);
+        assert!(!crate::model::source::archive_is_current(&member));
+        assert!(load_static(&member, &AtomicBool::new(false)).is_err());
+
+        let refreshed = folder(&path);
+        assert!(crate::model::source::archive_is_current(
+            &refreshed.items()[0]
+        ));
     }
 }

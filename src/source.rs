@@ -770,6 +770,21 @@ fn matches_archive_fingerprint(source: &SourceRef, identity: (u64, SystemTime)) 
     } if archive_fingerprint(identity) == (*archive_len, *archive_mtime_secs, *archive_mtime_nanos))
 }
 
+/// Whether `source`'s container still matches the metadata captured for it.
+///
+/// Ordinary files always report current; only archive members carry a
+/// fingerprint. This is the cheap length/mtime check the GPUI viewer uses
+/// before starting a background load, not content validation: a replacement
+/// that preserves both goes undetected.
+#[cfg(feature = "gpui-viewer")]
+pub(crate) fn archive_is_current(source: &SourceRef) -> bool {
+    if !source.is_archive() {
+        return true;
+    }
+    file_identity(source.path())
+        .is_some_and(|identity| matches_archive_fingerprint(source, identity))
+}
+
 pub fn source_identity(source: &SourceRef) -> Option<SourceIdentity> {
     // shortcut: replacements preserving length and mtime need content hashing
     // if this ever becomes a real freshness problem.
@@ -1931,5 +1946,28 @@ mod tests {
         let entries = vec![(name.as_bytes(), &b""[..], 0o100644, 0); 280];
         std::fs::write(&path, stored_zip(&entries)).unwrap();
         assert!(catalog_for(&path).unwrap_err().contains("metadata"));
+    }
+
+    #[cfg(feature = "gpui-viewer")]
+    #[test]
+    fn archive_is_current_compares_container_metadata_and_ignores_plain_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("page.png");
+        std::fs::write(&image, b"x").unwrap();
+        assert!(archive_is_current(&SourceRef::file(&image)));
+
+        let path = dir.path().join("comic.cbz");
+        write_zip(&path, &[("page.png", b"aaaa")]);
+        let items = catalog_for(&path).unwrap().items;
+        assert!(archive_is_current(&items[0]));
+
+        // A rewrite changes the container's length, so the captured member is stale.
+        write_zip(&path, &[("page.png", b"aaaaaa")]);
+        assert!(!archive_is_current(&items[0]));
+        let refreshed = catalog_for(&path).unwrap().items;
+        assert!(archive_is_current(&refreshed[0]));
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(!archive_is_current(&items[0]));
     }
 }

@@ -2,10 +2,14 @@
 //! preview strip.
 //!
 //! The command line, a file drop or the platform open dialog starts an
-//! explicit open: one background job scans the folder and decodes the image,
-//! and both land on the same latest completion. Page Up/Down and strip clicks
-//! move through the committed folder order without rescanning it; no step
-//! wraps. Only visible tiles and visible strip cells become `RenderImage`s.
+//! explicit open: one background job scans the folder or archive and decodes
+//! its first image, and both land on the same latest completion. Page Up/Down
+//! and strip clicks move through the committed order without rescanning it; no
+//! step wraps. Archive members are checked against the container's length and
+//! mtime fingerprint before and after every decode, so a rewritten container
+//! cannot commit its stale members; a replacement that preserves both values
+//! is outside that guarantee. Only visible tiles and visible strip cells become
+//! `RenderImage`s.
 //! The strip hides and shows as local viewer state and is never written to
 //! settings. There is no animation, editing or disk writing here.
 
@@ -48,6 +52,7 @@ use gpui::{
     prelude::*, px, rgb, size,
 };
 use image::RgbaImage;
+use model::source::{SourceRef, archive_is_current};
 use preview_strip::PreviewStrip;
 use state::{FolderCursor, LoadGeneration, RequestId};
 use thumb_ui::STRIP_HEIGHT;
@@ -98,9 +103,7 @@ fn main() {
                 let focus = viewer.read(cx).focus_handle.clone();
                 window.focus(&focus, cx);
                 if let Some(path) = initial {
-                    viewer.update(cx, |viewer, cx| {
-                        viewer.request_load(path, RequestKind::Explicit, cx)
-                    });
+                    viewer.update(cx, |viewer, cx| viewer.request_explicit(path, cx));
                 }
                 viewer
             },
@@ -196,9 +199,36 @@ struct Request {
     kind: RequestKind,
 }
 
+/// What a request points at, so a queued item cannot mix the two origins.
+///
+/// An explicit open keeps the path exactly as the user gave it: making it
+/// absolute here would read the process working directory on the UI thread.
+/// Navigation carries the committed item's full identity instead.
+#[derive(Clone)]
+enum LoadTarget {
+    Explicit(PathBuf),
+    Navigation(SourceRef),
+}
+
+impl LoadTarget {
+    fn kind(&self) -> RequestKind {
+        match self {
+            Self::Explicit(_) => RequestKind::Explicit,
+            Self::Navigation(_) => RequestKind::Navigation,
+        }
+    }
+
+    /// Name shown while loading; no filesystem access.
+    fn label(&self) -> String {
+        match self {
+            Self::Explicit(path) => file_name(path),
+            Self::Navigation(source) => source_label(source),
+        }
+    }
+}
+
 struct Pending {
-    path: PathBuf,
-    kind: RequestKind,
+    target: LoadTarget,
 }
 
 /// One active load plus the latest queued path. Queueing cancels the active
@@ -219,7 +249,7 @@ impl Requests {
     }
 
     fn pending_kind(&self) -> Option<RequestKind> {
-        self.pending.as_ref().map(|pending| pending.kind)
+        self.pending.as_ref().map(|pending| pending.target.kind())
     }
 
     fn explicit_in_flight(&self) -> bool {
@@ -284,23 +314,89 @@ struct CachedTile {
     image: Arc<RenderImage>,
 }
 
+/// Shown when a member's container no longer matches its captured metadata.
+const ARCHIVE_CHANGED: &str = "压缩包已更改，请重新打开后继续。";
+
+/// What one background job produced besides its scanned folder.
+///
+/// The archive decision is made from the container fingerprint, never from a
+/// decode error string, so a corrupt member stays a member error while a
+/// rewritten archive is a folder-level invalidation.
+enum LoadOutcome {
+    Decoded(Result<state::StaticImage, String>),
+    ArchiveChanged,
+}
+
+#[derive(Default)]
+struct Commit {
+    accepted: bool,
+    cursor: Option<FolderCursor>,
+    archive_changed: bool,
+}
+
 /// Folder installs with the same accepted result as the pixels.
 ///
 /// Navigation mutates the committed cursor's position when it starts (fixer's
-/// contract); only explicit opens replace the folder at this boundary.
+/// contract); only explicit opens replace the folder at this boundary, and an
+/// invalidated archive never installs its stale catalogue.
 fn commit_snapshot(
     load: &mut LoadGeneration,
     request: &Request,
-    scanned: Option<FolderCursor>,
-    result: Result<state::StaticImage, String>,
-) -> (bool, Option<FolderCursor>) {
+    scanned: Result<Option<FolderCursor>, String>,
+    outcome: LoadOutcome,
+) -> Commit {
+    let archive_changed = matches!(outcome, LoadOutcome::ArchiveChanged);
+    let result = match outcome {
+        LoadOutcome::Decoded(result) => result,
+        LoadOutcome::ArchiveChanged => Err(ARCHIVE_CHANGED.to_owned()),
+    };
     if !load.commit(request.id, &request.cancel, result) {
-        return (false, None);
+        return Commit::default();
     }
-    match request.kind {
-        RequestKind::Explicit => (true, scanned),
-        RequestKind::Navigation => (true, None),
+    let cursor = if request.kind == RequestKind::Explicit && !archive_changed {
+        scanned.ok().flatten()
+    } else {
+        None
+    };
+    Commit {
+        accepted: true,
+        cursor,
+        archive_changed,
     }
+}
+
+/// The item an explicit scan should decode: the cursor's current item (the
+/// opened sibling, or an archive's naturally first member).
+fn scanned_source(cursor: &FolderCursor) -> Option<SourceRef> {
+    let (position, _) = cursor.position();
+    cursor.items().get(position.saturating_sub(1)).cloned()
+}
+
+/// One member decode with an independent container check on both sides.
+///
+/// The post-decode check runs even after a decode failure, so bytes read from
+/// a container that changed mid-read are never reported as a decode error.
+fn decode_source(source: &SourceRef, cancel: &AtomicBool) -> LoadOutcome {
+    if !archive_is_current(source) {
+        return LoadOutcome::ArchiveChanged;
+    }
+    let result = state::load_static(source, cancel);
+    if !archive_is_current(source) {
+        return LoadOutcome::ArchiveChanged;
+    }
+    LoadOutcome::Decoded(result)
+}
+
+/// Whether an invalidated request still refers to the committed container;
+/// expired work from another folder or archive must clear nothing.
+fn same_container(folder: Option<&FolderCursor>, source: &SourceRef) -> bool {
+    let Some(requested) = source.archive_root() else {
+        return false;
+    };
+    folder
+        .and_then(|folder| folder.items().first())
+        .and_then(SourceRef::archive_root)
+        .is_some_and(|committed| committed == requested)
 }
 
 /// Layout the strip had when it was pressed; a release only clicks when this
@@ -552,13 +648,13 @@ impl Viewer {
         let visible = self.strip.range(length);
         self.strip.retain(items, visible.clone(), window, cx);
         for index in visible {
-            let path = &items[index];
+            let source = &items[index];
             // `None` means "not validated for this epoch", which includes a
             // newly requested window and a failed file. Draw the placeholder
             // and drop the texture instead of showing unvalidated pixels.
-            match self.thumbs.get(path) {
-                Some(source) => self.strip.admit(path, source, window, cx),
-                None => self.strip.discard(path, window, cx),
+            match self.thumbs.get(source) {
+                Some(pixels) => self.strip.admit(source, pixels, window, cx),
+                None => self.strip.discard(source, window, cx),
             }
         }
     }
@@ -669,10 +765,10 @@ impl Viewer {
         // Clicking the shown item reloads it: that is the retry affordance for a
         // file that changed on disk, and a failed decode keeps the old pixels.
         let retry = folder.position().0 == index + 1;
-        let Some(path) = folder.items().get(index).cloned() else {
+        let Some(source) = folder.items().get(index).cloned() else {
             return;
         };
-        if !folder.select(&path) {
+        if !folder.select(&source) {
             return;
         }
         if retry {
@@ -681,9 +777,9 @@ impl Viewer {
         let (position, total) = folder.position();
         eprintln!(
             "GPUI_VIEWER_NAV source=strip index={position} total={total} retry={retry} name={}",
-            display_name(&path)
+            source_label(&source)
         );
-        self.request_load(path, RequestKind::Navigation, cx);
+        self.request_navigation(source, cx);
     }
 
     fn dimensions(&self) -> Option<(u32, u32)> {
@@ -734,25 +830,34 @@ impl Viewer {
         let Some(folder) = self.folder.as_mut() else {
             return;
         };
-        let Some(path) = folder.target(step) else {
+        let Some(source) = folder.target(step) else {
             let (index, total) = folder.position();
             eprintln!("GPUI_VIEWER_NAV_EDGE step={step} position={index}/{total}");
             return;
         };
         // Move the attempt now so repeated Page Up/Down steps from here even
         // before this decode finishes; a failure keeps the corrupt item selected.
-        if !folder.select(&path) {
+        if !folder.select(&source) {
             return;
         }
         let (index, total) = folder.position();
         eprintln!(
             "GPUI_VIEWER_NAV step={step} index={index} total={total} name={}",
-            display_name(&path)
+            source_label(&source)
         );
-        self.request_load(path, RequestKind::Navigation, cx);
+        self.request_navigation(source, cx);
     }
 
-    fn request_load(&mut self, path: PathBuf, kind: RequestKind, cx: &mut Context<Self>) {
+    fn request_explicit(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.request_load(LoadTarget::Explicit(path), cx);
+    }
+
+    fn request_navigation(&mut self, source: SourceRef, cx: &mut Context<Self>) {
+        self.request_load(LoadTarget::Navigation(source), cx);
+    }
+
+    fn request_load(&mut self, target: LoadTarget, cx: &mut Context<Self>) {
+        let kind = target.kind();
         let accept = accept_request(
             self.requests.active_kind(),
             self.requests.pending_kind(),
@@ -763,8 +868,8 @@ impl Viewer {
         }
         self.generation = self.generation.wrapping_add(1);
         self.picker_error = None;
-        self.attempt = Some(display_name(&path));
-        let pending = Pending { path, kind };
+        self.attempt = Some(target.label());
+        let pending = Pending { target };
         match accept {
             Accept::Start => self.start_load(pending, cx),
             Accept::Queue => {
@@ -780,31 +885,48 @@ impl Viewer {
         self.thumbs.set_allowed(false);
         let id = self.load.begin();
         let cancel = Arc::new(AtomicBool::new(false));
-        let scan = pending.kind == RequestKind::Explicit;
+        let Pending { target } = pending;
+        let kind = target.kind();
         self.requests.start(Request {
             id,
             cancel: cancel.clone(),
-            kind: pending.kind,
+            kind,
         });
 
         let task = cx.background_spawn({
-            let path = pending.path.clone();
+            let target = target.clone();
             let cancel = cancel.clone();
             async move {
                 // Folder scan and decode share one background job and one
                 // completion; neither is repeated for a navigation step.
-                let folder = if scan {
-                    FolderCursor::open(&path)
-                } else {
-                    None
+                let (scanned, outcome) = match target {
+                    LoadTarget::Explicit(path) => {
+                        // The path becomes absolute here, never on the UI thread.
+                        let root = SourceRef::file(&path);
+                        match FolderCursor::open(root.path()) {
+                            Ok(Some(cursor)) => {
+                                let outcome = scanned_source(&cursor)
+                                    .map(|selected| decode_source(&selected, &cancel))
+                                    .unwrap_or_else(|| {
+                                        LoadOutcome::Decoded(Err(ARCHIVE_CHANGED.into()))
+                                    });
+                                (Ok(Some(cursor)), outcome)
+                            }
+                            Ok(None) => (Ok(None), decode_source(&root, &cancel)),
+                            // An unreadable or empty archive clears browsing
+                            // instead of falling back to its container path.
+                            Err(error) => (Err(error.clone()), LoadOutcome::Decoded(Err(error))),
+                        }
+                    }
+                    LoadTarget::Navigation(source) => (Ok(None), decode_source(&source, &cancel)),
                 };
-                (folder, state::load_static(&path, &cancel))
+                (scanned, outcome)
             }
         });
         cx.spawn(async move |this, cx| {
-            let (scanned, result) = task.await;
+            let (scanned, outcome) = task.await;
             this.update(cx, |viewer, cx| {
-                viewer.finish_load(id, pending.path, scanned, result, cx)
+                viewer.finish_load(id, target, scanned, outcome, cx)
             })
             .ok();
         })
@@ -815,31 +937,63 @@ impl Viewer {
     fn finish_load(
         &mut self,
         id: RequestId,
-        path: PathBuf,
-        scanned: Option<FolderCursor>,
-        result: Result<state::StaticImage, String>,
+        target: LoadTarget,
+        scanned: Result<Option<FolderCursor>, String>,
+        outcome: LoadOutcome,
         cx: &mut Context<Self>,
     ) {
         let Some(request) = self.requests.take_finished(id) else {
             return;
         };
 
-        let succeeded = result.is_ok();
-        let (accepted, cursor) = commit_snapshot(&mut self.load, &request, scanned, result);
+        let request_label = target.label();
+        let succeeded = matches!(&outcome, LoadOutcome::Decoded(Ok(_)));
+        let commit = commit_snapshot(&mut self.load, &request, scanned, outcome);
         // Accepted explicit commits replace the folder; a gesture bound to it
         // must not click an index in the new order. Stale results change nothing.
-        cancel_strip_press(&mut self.strip_press, request.kind, accepted);
-        if accepted {
+        cancel_strip_press(&mut self.strip_press, request.kind, commit.accepted);
+        if commit.accepted {
             if request.kind == RequestKind::Explicit {
                 // Unreadable sources clear browsing rather than mix folders;
-                // a corrupt but supported item still commits its folder.
-                self.folder = cursor;
-                // Clear the old directory's worker window before any new one is
-                // requested; its GPU textures are released on the next render.
-                let generation = self.strip.begin_reset();
-                self.thumbs.set_visible(&[], 0..0, generation);
-                eprintln!("GPUI_VIEWER_STRIP_CLEAR reason=reset generation={generation}");
+                // an invalidated archive never installs its stale catalogue,
+                // while a corrupt member still commits its folder.
+                self.folder = commit.cursor;
+                self.reset_preview_strip();
+                if commit.archive_changed {
+                    eprintln!("GPUI_VIEWER_ARCHIVE_CHANGED name={request_label}");
+                }
+            } else if commit.archive_changed
+                && matches!(
+                    &target,
+                    LoadTarget::Navigation(source)
+                        if same_container(self.folder.as_ref(), source)
+                )
+            {
+                // The member's container changed: drop the committed browsing
+                // order and any older queued navigation to it, but keep the
+                // latest explicit open and the old main picture.
+                self.folder = None;
+                self.strip_press = None;
+                if self
+                    .requests
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.target.kind() == RequestKind::Navigation)
+                {
+                    self.requests.pending = None;
+                }
+                self.reset_preview_strip();
+                eprintln!("GPUI_VIEWER_ARCHIVE_CHANGED name={request_label}");
             }
+            // Name the settled item, not the root path an explicit archive
+            // open was queued with: "container / member" is what is on screen.
+            let label = self
+                .folder
+                .as_ref()
+                .and_then(scanned_source)
+                .map(|shown| source_label(&shown))
+                .unwrap_or(request_label);
+            self.attempt = Some(label.clone());
             if succeeded {
                 self.zoom = Zoom::Fit;
                 self.pan = [0., 0.];
@@ -851,8 +1005,7 @@ impl Viewer {
                         .map(FolderCursor::position)
                         .unwrap_or((0, 0));
                     eprintln!(
-                        "GPUI_VIEWER_LOAD name={} width={} height={} tiles={} index={index}/{total}",
-                        display_name(&path),
+                        "GPUI_VIEWER_LOAD name={label} width={} height={} tiles={} index={index}/{total}",
                         image.pixels.width(),
                         image.pixels.height(),
                         image.tiles.len()
@@ -860,13 +1013,10 @@ impl Viewer {
                 }
             } else {
                 let error = self.load.error().unwrap_or("unknown error").to_owned();
-                eprintln!(
-                    "GPUI_VIEWER_ERROR name={} error={error}",
-                    display_name(&path)
-                );
+                eprintln!("GPUI_VIEWER_ERROR name={label} error={error}");
             }
-            if navigation_failure_invalidates(accepted, request.kind, succeeded) {
-                // The old main image stays; the failed path's cached thumbnail
+            if navigation_failure_invalidates(commit.accepted, request.kind, succeeded) {
+                // The old main image stays; the failed member's cached thumbnail
                 // must be revalidated before it can be drawn again.
                 self.strip.invalidate();
             }
@@ -879,6 +1029,13 @@ impl Viewer {
         }
         self.thumbs
             .set_allowed(self.strip.visible && !self.requests.is_active());
+    }
+
+    /// Clears the worker window and releases the old cells on the next render.
+    fn reset_preview_strip(&mut self) {
+        let generation = self.strip.begin_reset();
+        self.thumbs.set_visible(&[], 0..0, generation);
+        eprintln!("GPUI_VIEWER_STRIP_CLEAR reason=reset generation={generation}");
     }
 
     fn open_picker(&mut self, cx: &mut Context<Self>) {
@@ -929,7 +1086,7 @@ impl Viewer {
         match picker_action(outcome, generation, self.generation) {
             PickerAction::Open(path) => {
                 eprintln!("GPUI_VIEWER_PICKER state=selected");
-                self.request_load(path, RequestKind::Explicit, cx);
+                self.request_explicit(path, cx);
             }
             PickerAction::Cancelled => {
                 eprintln!("GPUI_VIEWER_PICKER state=cancelled");
@@ -1244,7 +1401,7 @@ impl Viewer {
 
     fn on_drop(&mut self, paths: &ExternalPaths, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = paths.paths().first() {
-            self.request_load(path.clone(), RequestKind::Explicit, cx);
+            self.request_explicit(path.clone(), cx);
         }
     }
 
@@ -1591,11 +1748,33 @@ impl Render for Viewer {
     }
 }
 
-pub(crate) fn display_name(path: &Path) -> String {
+fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned()
+}
+
+/// The name a source is shown under.
+///
+/// A plain image keeps its basename. An archive member keeps its original
+/// in-container relative path, and the raw entry index keeps entries with an
+/// exactly identical name apart; the uniform suffix avoids re-scanning the
+/// catalogue just to find duplicates.
+pub(crate) fn source_name(source: &SourceRef) -> String {
+    match source {
+        SourceRef::Archive { name, index, .. } => format!("{name} [#{index}]"),
+        SourceRef::File(path) => file_name(path),
+    }
+}
+
+/// The toolbar/log label: a member is always named with its container, so an
+/// archive entry can never be mistaken for the archive path itself.
+pub(crate) fn source_label(source: &SourceRef) -> String {
+    match source.archive_root() {
+        Some(archive) => format!("{} / {}", file_name(archive), source_name(source)),
+        None => source_name(source),
+    }
 }
 
 /// Keeps the last `: ` clause so the toolbar shows the reason, not the path;
@@ -1725,7 +1904,9 @@ pub(crate) fn bgra_frame(crop: RgbaImage) -> image::Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::Rgba;
+    use image::{ImageFormat, Rgba};
+    use std::io::Cursor;
+    use std::path::Path;
     use viewer::{Rect, tile_layout_capped};
 
     fn static_image(tag: u8) -> state::StaticImage {
@@ -1733,6 +1914,14 @@ mod tests {
             pixels: Arc::new(RgbaImage::from_pixel(1, 1, Rgba([tag, 0, 0, 255]))),
             tiles: Vec::new(),
         }
+    }
+
+    fn png_bytes(tag: u8) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        RgbaImage::from_pixel(2, 2, Rgba([tag, 0, 0, 255]))
+            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .unwrap();
+        bytes
     }
 
     #[test]
@@ -1750,41 +1939,48 @@ mod tests {
             cancel: a_cancel.clone(),
             kind: RequestKind::Explicit,
         });
+        // Explicit targets keep the path exactly as given until the worker runs.
         requests.queue(Pending {
-            path: PathBuf::from("b.png"),
-            kind: RequestKind::Explicit,
+            target: LoadTarget::Explicit(PathBuf::from("b.png")),
         });
         requests.queue(Pending {
-            path: PathBuf::from("c.png"),
-            kind: RequestKind::Explicit,
+            target: LoadTarget::Explicit(PathBuf::from("c.png")),
         });
 
         assert!(a_cancel.load(Ordering::Relaxed));
         assert!(requests.is_active());
-        assert_eq!(
-            requests.pending.as_ref().map(|pending| &pending.path),
-            Some(&PathBuf::from("c.png"))
-        );
+        assert!(matches!(
+            requests.pending.as_ref().map(|pending| &pending.target),
+            Some(LoadTarget::Explicit(path)) if path == Path::new("c.png")
+        ));
 
         // A finishes successfully after being superseded: the shown image must
         // stay X, and B must never be started.
         let finished = requests.take_finished(a).unwrap();
-        let (accepted, _) = commit_snapshot(&mut load, &finished, None, Ok(static_image(2)));
-        assert!(!accepted);
+        let commit = commit_snapshot(
+            &mut load,
+            &finished,
+            Ok(None),
+            LoadOutcome::Decoded(Ok(static_image(2))),
+        );
+        assert!(!commit.accepted);
         assert_eq!(
             load.image().unwrap().pixels.get_pixel(0, 0),
             &Rgba([1, 0, 0, 255])
         );
         assert!(load.error().is_none());
         assert!(!requests.is_active());
-        assert_eq!(
-            requests.pending.as_ref().map(|pending| &pending.path),
-            Some(&PathBuf::from("c.png"))
-        );
+        assert!(matches!(
+            requests.pending.as_ref().map(|pending| &pending.target),
+            Some(LoadTarget::Explicit(path)) if path == Path::new("c.png")
+        ));
 
         // Only the latest queued path starts; its failure also keeps X.
         let next = requests.pending.take().unwrap();
-        assert_eq!(next.path, PathBuf::from("c.png"));
+        assert!(matches!(
+            next.target,
+            LoadTarget::Explicit(ref path) if path == Path::new("c.png")
+        ));
         let c = load.begin();
         requests.start(Request {
             id: c,
@@ -1792,8 +1988,13 @@ mod tests {
             kind: RequestKind::Explicit,
         });
         let finished = requests.take_finished(c).unwrap();
-        let (accepted, _) = commit_snapshot(&mut load, &finished, None, Err("c failed".into()));
-        assert!(accepted);
+        let commit = commit_snapshot(
+            &mut load,
+            &finished,
+            Ok(None),
+            LoadOutcome::Decoded(Err("c failed".into())),
+        );
+        assert!(commit.accepted);
         assert_eq!(
             load.image().unwrap().pixels.get_pixel(0, 0),
             &Rgba([1, 0, 0, 255])
@@ -1882,10 +2083,14 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             kind: RequestKind::Explicit,
         };
-        let (accepted, cursor) =
-            commit_snapshot(&mut load, &request, scanned, Err("not an image".into()));
-        assert!(accepted);
-        let cursor = cursor.expect("corrupt middle item keeps its folder");
+        let commit = commit_snapshot(
+            &mut load,
+            &request,
+            scanned,
+            LoadOutcome::Decoded(Err("not an image".into())),
+        );
+        assert!(commit.accepted);
+        let cursor = commit.cursor.expect("corrupt middle item keeps its folder");
         assert_eq!(cursor.position(), (2, 3));
         assert_eq!(
             load.image().unwrap().pixels.get_pixel(0, 0),
@@ -1900,14 +2105,14 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(true)),
             kind: RequestKind::Explicit,
         };
-        let (accepted, cursor) = commit_snapshot(
+        let commit = commit_snapshot(
             &mut load,
             &request,
             FolderCursor::open(&last),
-            Ok(static_image(3)),
+            LoadOutcome::Decoded(Ok(static_image(3))),
         );
-        assert!(!accepted);
-        assert!(cursor.is_none());
+        assert!(!commit.accepted);
+        assert!(commit.cursor.is_none());
         let stale = load.begin();
         let fresh = load.begin();
         let request = Request {
@@ -1915,19 +2120,387 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             kind: RequestKind::Explicit,
         };
-        let (accepted, cursor) = commit_snapshot(
+        let commit = commit_snapshot(
             &mut load,
             &request,
             FolderCursor::open(&last),
-            Ok(static_image(3)),
+            LoadOutcome::Decoded(Ok(static_image(3))),
         );
-        assert!(!accepted);
-        assert!(cursor.is_none());
+        assert!(!commit.accepted);
+        assert!(commit.cursor.is_none());
         assert!(load.commit(fresh, &AtomicBool::new(false), Ok(static_image(4)),));
         assert_eq!(
             load.image().unwrap().pixels.get_pixel(0, 0),
             &Rgba([4, 0, 0, 255])
         );
+    }
+
+    fn write_cbz(path: &Path, entries: &[(&str, &[u8])]) {
+        model::source::test_support::write_zip(path, entries);
+    }
+
+    #[test]
+    fn explicit_scan_decodes_the_opened_sibling_or_first_archive_member() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let first = dir.path().join("01.png");
+        RgbaImage::from_pixel(2, 2, Rgba([1, 0, 0, 255]))
+            .save(&first)
+            .unwrap();
+        let opened = dir.path().join("02.png");
+        RgbaImage::from_pixel(2, 2, Rgba([2, 0, 0, 255]))
+            .save(&opened)
+            .unwrap();
+
+        // A plain directory open decodes the opened sibling, not items()[0].
+        let folder = FolderCursor::open(&opened).unwrap().unwrap();
+        assert_eq!(
+            scanned_source(&folder),
+            Some(SourceRef::file(&opened)),
+            "explicit plain open keeps its anchor"
+        );
+
+        // An archive open decodes its naturally first member.
+        let archive = dir.path().join("comic.cbz");
+        let page1 = png_bytes(1);
+        let page2 = png_bytes(2);
+        let page10 = png_bytes(10);
+        write_cbz(
+            &archive,
+            &[
+                ("page10.png", &page10),
+                ("page2.png", &page2),
+                ("page1.png", &page1),
+            ],
+        );
+        let folder = FolderCursor::open(&archive).unwrap().unwrap();
+        let selected = scanned_source(&folder).expect("archive cursor has a member");
+        assert!(selected.is_archive());
+        assert_eq!(selected.display_name(), "page1.png");
+        assert_eq!(folder.position(), (1, 3));
+    }
+
+    #[test]
+    fn explicit_targets_keep_the_given_path_until_the_worker() {
+        // A relative path must not be read against the cwd when it is queued.
+        let target = LoadTarget::Explicit(PathBuf::from("folder/page.png"));
+        assert_eq!(target.kind(), RequestKind::Explicit);
+        assert_eq!(target.label(), "page.png");
+        assert!(matches!(
+            &target,
+            LoadTarget::Explicit(path) if path == Path::new("folder/page.png")
+        ));
+    }
+
+    #[test]
+    fn archive_labels_keep_the_member_path_and_index() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let archive = dir.path().join("book.cbz");
+        let entries: Vec<(&[u8], &[u8], u32, u16)> = vec![
+            (b"folder/page10.PNG", b"ten", 0o100644, 0),
+            (b"notes.txt", b"ignored", 0o100644, 0),
+            (b"folder/page2.png", b"two", 0o100644, 0),
+            (b"folder/page2.png", b"duplicate", 0o100644, 0),
+            (b"other/page2.png", b"other", 0o100644, 0),
+        ];
+        std::fs::write(&archive, model::source::test_support::stored_zip(&entries)).unwrap();
+        let items = model::source::catalog_for(&archive).unwrap().items;
+
+        // Every member is named by its in-container relative path and the raw
+        // entry index, so identical names never collapse to one label.
+        for item in &items {
+            let SourceRef::Archive { name, index, .. } = item else {
+                panic!("archive catalogue holds members");
+            };
+            assert_eq!(source_label(item), format!("book.cbz / {name} [#{index}]"));
+        }
+        let duplicates: Vec<String> = items
+            .iter()
+            .filter(|item| {
+                matches!(item, SourceRef::Archive { name, .. } if name == "folder/page2.png")
+            })
+            .map(source_label)
+            .collect();
+        assert_eq!(duplicates.len(), 2);
+        assert_ne!(duplicates[0], duplicates[1]);
+
+        // Same basename in different directories keeps distinct labels.
+        let folder = items
+            .iter()
+            .find(|item| {
+                matches!(item, SourceRef::Archive { name, .. } if name == "folder/page2.png")
+            })
+            .unwrap();
+        let other = items
+            .iter()
+            .find(
+                |item| matches!(item, SourceRef::Archive { name, .. } if name == "other/page2.png"),
+            )
+            .unwrap();
+        assert_eq!(folder.display_name(), other.display_name());
+        assert_ne!(source_label(folder), source_label(other));
+
+        // Plain images keep their basename.
+        let plain = SourceRef::file(Path::new("/tmp/plain.png"));
+        assert_eq!(source_name(&plain), "plain.png");
+        assert_eq!(source_label(&plain), "plain.png");
+    }
+
+    #[test]
+    fn a_stale_archive_member_is_rejected_and_never_commits() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let archive = dir.path().join("comic.cbz");
+        write_cbz(&archive, &[("page1.png", &png_bytes(1))]);
+        let scanned = FolderCursor::open(&archive).unwrap().unwrap();
+        let member = scanned.items()[0].clone();
+        assert!(archive_is_current(&member));
+
+        // Rewrite the container while the member load is in flight.
+        write_cbz(
+            &archive,
+            &[("page1.png", &png_bytes(2)), ("page2.png", &png_bytes(3))],
+        );
+        assert!(!archive_is_current(&member));
+        assert!(
+            matches!(
+                decode_source(&member, &AtomicBool::new(false)),
+                LoadOutcome::ArchiveChanged
+            ),
+            "a stale member is not decoded at all"
+        );
+
+        let mut load = LoadGeneration::default();
+        let shown = load.begin();
+        assert!(load.commit(shown, &AtomicBool::new(false), Ok(static_image(9))));
+        let request = Request {
+            id: load.begin(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            kind: RequestKind::Explicit,
+        };
+        let commit = commit_snapshot(
+            &mut load,
+            &request,
+            Ok(Some(scanned)),
+            LoadOutcome::ArchiveChanged,
+        );
+        assert!(commit.accepted, "the invalidation itself is reported");
+        assert!(commit.archive_changed);
+        assert!(
+            commit.cursor.is_none(),
+            "an invalidated archive never installs its catalogue"
+        );
+        assert_eq!(
+            load.image().unwrap().pixels.get_pixel(0, 0),
+            &Rgba([9, 0, 0, 255]),
+            "the old main picture is kept"
+        );
+        assert_eq!(load.error(), Some(ARCHIVE_CHANGED));
+    }
+
+    #[test]
+    fn stale_member_never_blocks_the_latest_explicit_open() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let archive = dir.path().join("comic.cbz");
+        write_cbz(&archive, &[("page1.png", &png_bytes(1))]);
+        let stale = model::source::catalog_for(&archive).unwrap().items[0].clone();
+
+        let mut load = LoadGeneration::default();
+        let shown = load.begin();
+        assert!(load.commit(shown, &AtomicBool::new(false), Ok(static_image(9))));
+        let mut requests = Requests::default();
+        let navigation = load.begin();
+        let navigation_cancel = Arc::new(AtomicBool::new(false));
+        requests.start(Request {
+            id: navigation,
+            cancel: navigation_cancel.clone(),
+            kind: RequestKind::Navigation,
+        });
+        // The explicit open wins: queueing cancels the member load.
+        requests.queue(Pending {
+            target: LoadTarget::Explicit(archive.clone()),
+        });
+        assert!(navigation_cancel.load(Ordering::Relaxed));
+
+        // The container changes while the queued explicit open waits.
+        write_cbz(
+            &archive,
+            &[("page1.png", &png_bytes(2)), ("page2.png", &png_bytes(3))],
+        );
+        assert!(!archive_is_current(&stale));
+
+        // The cancelled member cannot commit its decoded pixels.
+        let finished = requests.take_finished(navigation).unwrap();
+        let commit = commit_snapshot(
+            &mut load,
+            &finished,
+            Ok(None),
+            LoadOutcome::Decoded(Ok(static_image(2))),
+        );
+        assert!(!commit.accepted);
+        assert_eq!(
+            load.image().unwrap().pixels.get_pixel(0, 0),
+            &Rgba([9, 0, 0, 255])
+        );
+
+        // The latest explicit open scans the current archive and completes.
+        let next = requests.pending.take().unwrap();
+        let id = load.begin();
+        requests.start(Request {
+            id,
+            cancel: Arc::new(AtomicBool::new(false)),
+            kind: next.target.kind(),
+        });
+        let scanned = FolderCursor::open(&archive).unwrap();
+        let selected = scanned.as_ref().and_then(scanned_source).unwrap();
+        assert!(archive_is_current(&selected));
+        let commit = commit_snapshot(
+            &mut load,
+            &requests.take_finished(id).unwrap(),
+            Ok(scanned),
+            LoadOutcome::Decoded(Ok(static_image(4))),
+        );
+        assert!(commit.accepted);
+        let cursor = commit
+            .cursor
+            .expect("fresh explicit open installs its folder");
+        assert_eq!(cursor.position(), (1, 2));
+        assert_eq!(cursor.items()[0].display_name(), "page1.png");
+        assert_eq!(
+            load.image().unwrap().pixels.get_pixel(0, 0),
+            &Rgba([4, 0, 0, 255])
+        );
+    }
+
+    #[test]
+    fn unreadable_or_empty_archive_clears_browsing_but_keeps_the_picture() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let empty = dir.path().join("empty.cbz");
+        write_cbz(&empty, &[]);
+        let broken = dir.path().join("broken.cbz");
+        std::fs::write(&broken, b"not a zip").unwrap();
+        assert!(FolderCursor::open(&empty).is_err());
+        assert!(FolderCursor::open(&broken).is_err());
+
+        let mut load = LoadGeneration::default();
+        let shown = load.begin();
+        assert!(load.commit(shown, &AtomicBool::new(false), Ok(static_image(9))));
+        for archive in [&empty, &broken] {
+            let request = Request {
+                id: load.begin(),
+                cancel: Arc::new(AtomicBool::new(false)),
+                kind: RequestKind::Explicit,
+            };
+            let error = FolderCursor::open(archive).unwrap_err();
+            let commit = commit_snapshot(
+                &mut load,
+                &request,
+                Err(error.clone()),
+                LoadOutcome::Decoded(Err(error)),
+            );
+            assert!(commit.accepted);
+            assert!(commit.cursor.is_none(), "browsing is cleared");
+            assert!(!commit.archive_changed);
+            assert_eq!(
+                load.image().unwrap().pixels.get_pixel(0, 0),
+                &Rgba([9, 0, 0, 255]),
+                "the main picture survives a failed archive scan"
+            );
+        }
+    }
+
+    #[test]
+    fn a_queued_member_checks_the_container_before_it_starts() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let archive = dir.path().join("comic.cbz");
+        write_cbz(
+            &archive,
+            &[("page1.png", &png_bytes(1)), ("page2.png", &png_bytes(2))],
+        );
+        let cursor = FolderCursor::open(&archive).unwrap().unwrap();
+
+        let mut load = LoadGeneration::default();
+        let shown = load.begin();
+        assert!(load.commit(shown, &AtomicBool::new(false), Ok(static_image(9))));
+        let mut requests = Requests::default();
+        let active = load.begin();
+        let active_cancel = Arc::new(AtomicBool::new(false));
+        requests.start(Request {
+            id: active,
+            cancel: active_cancel.clone(),
+            kind: RequestKind::Navigation,
+        });
+        // Two rapid steps: the first is cancelled by queueing, the second waits.
+        requests.queue(Pending {
+            target: LoadTarget::Navigation(cursor.items()[0].clone()),
+        });
+        requests.queue(Pending {
+            target: LoadTarget::Navigation(cursor.items()[1].clone()),
+        });
+        assert!(active_cancel.load(Ordering::Relaxed));
+
+        // The container changes while the queued member waits to start.
+        write_cbz(
+            &archive,
+            &[
+                ("page1.png", &png_bytes(3)),
+                ("page2.png", &png_bytes(4)),
+                ("page3.png", &png_bytes(5)),
+            ],
+        );
+        let finished = requests.take_finished(active).unwrap();
+        let cancelled = commit_snapshot(
+            &mut load,
+            &finished,
+            Ok(None),
+            LoadOutcome::Decoded(Ok(static_image(2))),
+        );
+        assert!(!cancelled.accepted);
+
+        // The pending old member short-circuits before any decode.
+        let pending = requests.pending.take().unwrap();
+        let LoadTarget::Navigation(source) = &pending.target else {
+            panic!("queued member is a navigation target");
+        };
+        let outcome = decode_source(source, &AtomicBool::new(false));
+        assert!(matches!(outcome, LoadOutcome::ArchiveChanged));
+        let id = load.begin();
+        requests.start(Request {
+            id,
+            cancel: Arc::new(AtomicBool::new(false)),
+            kind: pending.target.kind(),
+        });
+        let commit = commit_snapshot(
+            &mut load,
+            &requests.take_finished(id).unwrap(),
+            Ok(None),
+            outcome,
+        );
+        assert!(commit.accepted && commit.archive_changed);
+        assert_eq!(
+            load.image().unwrap().pixels.get_pixel(0, 0),
+            &Rgba([9, 0, 0, 255])
+        );
+        assert_eq!(load.error(), Some(ARCHIVE_CHANGED));
+    }
+
+    #[test]
+    fn invalidation_only_clears_the_matching_archive() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let first = dir.path().join("first.cbz");
+        write_cbz(&first, &[("page1.png", &png_bytes(1))]);
+        let second = dir.path().join("second.cbz");
+        write_cbz(&second, &[("page1.png", &png_bytes(2))]);
+        let folder = FolderCursor::open(&first).unwrap().unwrap();
+        let same = folder.items()[0].clone();
+        let other = model::source::catalog_for(&second).unwrap().items[0].clone();
+        let plain = SourceRef::file(&second);
+
+        assert!(same_container(Some(&folder), &same));
+        assert!(
+            !same_container(Some(&folder), &other),
+            "expired work from another archive clears nothing"
+        );
+        assert!(!same_container(None, &same));
+        assert!(!same_container(Some(&folder), &plain));
     }
 
     #[test]

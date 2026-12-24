@@ -1,21 +1,18 @@
 //! Bottom preview strip for the GPUI viewer.
 //!
 //! Presentation only. The worker decodes; this keeps one GPU texture per
-//! visible cell, keyed by the decoded `Arc`'s identity so a frame never
-//! re-uploads the same thumbnail. Hiding the strip is local viewer state: it
-//! releases the textures and asks the worker for an empty window, and no
-//! setting is touched.
+//! visible cell, keyed by the full `SourceRef` (container fingerprint, entry
+//! index and name) so two same-named members never share pixels, and re-uses a
+//! texture until the decoded `Arc` changes. Hiding the strip is local viewer
+//! state: it releases the textures and asks the worker for an empty window, and
+//! no setting is touched.
 
-use std::{
-    collections::HashMap,
-    ops::Range,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use gpui::{AnyElement, App, ObjectFit, RenderImage, Window, div, img, prelude::*, px, rgb};
 use image::RgbaImage;
 
+use crate::model::source::SourceRef;
 use crate::thumb_ui::{
     CELL_WIDTH, STRIP_HEIGHT, cell_at, clamp_offset, reveal_offset, visible_range,
 };
@@ -32,10 +29,10 @@ struct Thumb {
     image: Arc<RenderImage>,
 }
 
-fn drop_thumb(path: PathBuf, thumb: Thumb, reason: &str, window: &mut Window, cx: &mut App) {
+fn drop_thumb(source: SourceRef, thumb: Thumb, reason: &str, window: &mut Window, cx: &mut App) {
     eprintln!(
         "GPUI_VIEWER_THUMB_DROP name={} reason={reason}",
-        crate::display_name(&path)
+        crate::source_name(&source)
     );
     cx.drop_image(thumb.image, Some(window));
 }
@@ -53,7 +50,9 @@ pub(crate) struct PreviewStrip {
     pub(crate) revision: u64,
     /// A directory commit awaiting texture release in the next render.
     pending_reset: bool,
-    thumbs: HashMap<PathBuf, Thumb>,
+    /// Keyed by the full source identity: two members sharing a basename in
+    /// different containers, or a rewritten container, never share a texture.
+    thumbs: HashMap<SourceRef, Thumb>,
 }
 
 impl PreviewStrip {
@@ -190,28 +189,28 @@ impl PreviewStrip {
     }
 
     pub(crate) fn release(&mut self, window: &mut Window, cx: &mut App, reason: &str) {
-        for (path, thumb) in self.thumbs.drain() {
-            drop_thumb(path, thumb, reason, window, cx);
+        for (source, thumb) in self.thumbs.drain() {
+            drop_thumb(source, thumb, reason, window, cx);
         }
     }
 
     pub(crate) fn retain(
         &mut self,
-        items: &[PathBuf],
+        items: &[SourceRef],
         visible: Range<usize>,
         window: &mut Window,
         cx: &mut App,
     ) {
         let keep = &items[visible];
-        let stale: Vec<PathBuf> = self
+        let stale: Vec<SourceRef> = self
             .thumbs
             .keys()
-            .filter(|path| !keep.contains(path))
+            .filter(|source| !keep.contains(source))
             .cloned()
             .collect();
-        for path in stale {
-            if let Some(thumb) = self.thumbs.remove(&path) {
-                drop_thumb(path, thumb, "retain", window, cx);
+        for source in stale {
+            if let Some(thumb) = self.thumbs.remove(&source) {
+                drop_thumb(source, thumb, "retain", window, cx);
             }
         }
     }
@@ -219,44 +218,44 @@ impl PreviewStrip {
     /// Uploads one thumbnail; the same decoded `Arc` is never uploaded twice.
     pub(crate) fn admit(
         &mut self,
-        path: &Path,
+        source_ref: &SourceRef,
         source: Arc<RgbaImage>,
         window: &mut Window,
         cx: &mut App,
     ) {
         if self
             .thumbs
-            .get(path)
+            .get(source_ref)
             .is_some_and(|thumb| Arc::ptr_eq(&thumb.source, &source))
         {
             return;
         }
         let (width, height) = source.dimensions();
         if width == 0 || height == 0 {
-            self.discard(path, window, cx);
+            self.discard(source_ref, window, cx);
             return;
         }
         let image = Arc::new(RenderImage::new(vec![crate::bgra_frame((*source).clone())]));
         if let Some(previous) = self
             .thumbs
-            .insert(path.to_path_buf(), Thumb { source, image })
+            .insert(source_ref.clone(), Thumb { source, image })
         {
-            drop_thumb(path.to_path_buf(), previous, "replace", window, cx);
+            drop_thumb(source_ref.clone(), previous, "replace", window, cx);
         }
         eprintln!(
             "GPUI_VIEWER_THUMB name={} width={width} height={height}",
-            crate::display_name(path)
+            crate::source_name(source_ref)
         );
     }
 
-    pub(crate) fn discard(&mut self, path: &Path, window: &mut Window, cx: &mut App) {
-        if let Some(thumb) = self.thumbs.remove(path) {
-            drop_thumb(path.to_path_buf(), thumb, "discard", window, cx);
+    pub(crate) fn discard(&mut self, source: &SourceRef, window: &mut Window, cx: &mut App) {
+        if let Some(thumb) = self.thumbs.remove(source) {
+            drop_thumb(source.clone(), thumb, "discard", window, cx);
         }
     }
 
     /// Only the visible cells become elements; margins are the worker's job.
-    pub(crate) fn cells(&self, items: &[PathBuf], selected: Option<usize>) -> Vec<AnyElement> {
+    pub(crate) fn cells(&self, items: &[SourceRef], selected: Option<usize>) -> Vec<AnyElement> {
         let range = self.range(items.len());
         let mut cells = Vec::with_capacity(range.len());
         for index in range {
@@ -265,8 +264,8 @@ impl PreviewStrip {
         cells
     }
 
-    fn cell(&self, index: usize, items: &[PathBuf], active: bool) -> AnyElement {
-        let path = &items[index];
+    fn cell(&self, index: usize, items: &[SourceRef], active: bool) -> AnyElement {
+        let source = &items[index];
         let left = index as f32 * CELL_WIDTH - self.offset;
         let height = STRIP_HEIGHT - 6.;
         let cell = div()
@@ -295,7 +294,7 @@ impl PreviewStrip {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(match self.thumbs.get(path) {
+                    .child(match self.thumbs.get(source) {
                         Some(thumb) => img(thumb.image.clone())
                             .w_full()
                             .h_full()
@@ -319,7 +318,9 @@ impl PreviewStrip {
                     .text_center()
                     .text_size(px(10.))
                     .text_color(rgb(if active { ACCENT } else { MUTED }))
-                    .child(crate::display_name(path)),
+                    // Members keep their in-container relative path; the
+                    // toolbar adds the container name in front of it.
+                    .child(crate::source_name(source)),
             )
             .into_any_element()
     }
