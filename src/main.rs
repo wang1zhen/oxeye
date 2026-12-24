@@ -78,6 +78,14 @@ fn avoid_software_vulkan() {
 }
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|first| first == "--version")
+    {
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "oxeye {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     #[cfg(target_os = "linux")]
     avoid_software_vulkan();
     let level = std::env::var("OXEYE_LOG").ok();

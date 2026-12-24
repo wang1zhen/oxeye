@@ -1,6 +1,6 @@
 [package]
 name = "oxeye"
-version = "0.7.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.98"
 description = "A lightweight desktop image viewer and editor built with GPUI"
@@ -17,6 +17,7 @@ recommends = "mesa-vulkan-drivers, fonts-noto-cjk"
 assets = [
     ["target/release/oxeye", "usr/bin/oxeye", "755"],
     ["packaging/linux/oxeye.desktop", "usr/share/applications/oxeye.desktop", "644"],
+    ["packaging/linux/oxeye-mime.xml", "usr/share/mime/packages/oxeye.xml", "644"],
     ["assets/icons/oxeye-256.png", "usr/share/icons/hicolor/256x256/apps/oxeye.png", "644"],
     ["assets/icons/oxeye-512.png", "usr/share/icons/hicolor/512x512/apps/oxeye.png", "644"],
     ["THIRD_PARTY_NOTICES.md", "usr/share/doc/oxeye/THIRD_PARTY_NOTICES.md", "644"],

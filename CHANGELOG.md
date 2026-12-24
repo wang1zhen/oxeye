@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.0 — unreleased
+
+- Installed copies appear under "Open with" for images and comic archives, and
+  own `.oxeye-collage` files. The default program for a format never changes. On
+  macOS files opened from Finder now arrive in the window.
+- Settings, reading progress, and collage files keep working across all 1.x
+  versions, older and newer. A setting that a version does not know is ignored
+  instead of resetting everything.
+- `oxeye --version`.
+- Release builds can sign for Windows and sign and notarize for macOS, and write
+  package files for winget, Homebrew, and the AUR.
+
 ## 0.7.0 — unreleased
 
 - GIF frames (`A`): delete, reorder, and retime frames, choose the size and

@@ -1,9 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Oxeye
-Comment=Lightweight image viewer
+Comment=Lightweight image viewer and editor
+Comment[ja]=軽量な画像ビューアー・エディター
+Comment[zh_CN]=轻量的看图与编辑工具
 Exec=oxeye %f
 Icon=oxeye
 Terminal=false
 Categories=Graphics;Viewer;
-MimeType=image/png;image/jpeg;image/gif;image/webp;image/bmp;image/x-icon;image/vnd.microsoft.icon;image/tiff;
+MimeType=image/png;image/jpeg;image/gif;image/webp;image/bmp;image/x-icon;image/vnd.microsoft.icon;image/tiff;image/avif;application/vnd.comicbook+zip;application/vnd.comicbook-rar;application/x-cb7;application/x-oxeye-collage;

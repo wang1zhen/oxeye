@@ -175,12 +175,25 @@ fn default_true() -> bool {
     true
 }
 
+/// A choice this release does not offer reads as the default one.
+fn known_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 /// On-disk shape, including the schema version.
 ///
 /// Cache fields stay flat for compatibility. New fields are optional so an
-/// older file loads with defaults for them; unknown fields are still rejected.
+/// older file loads with defaults for them.
+///
+/// Every 1.x release reads the files of every other: the version stays at 5,
+/// fields are only added, and what a newer release wrote but this one does not
+/// know is ignored.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct SettingsFile {
     version: u32,
     before: usize,
@@ -188,17 +201,17 @@ struct SettingsFile {
     memory_mib: u64,
     #[serde(default = "default_true")]
     thumbnails_visible: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_or_default")]
     reading_mode: ReadingMode,
     #[serde(default = "default_true")]
     auto_wide: bool,
     #[serde(default = "default_true")]
     keep_details: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_or_default")]
     folder_order: FolderOrder,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_or_default")]
     comic_arrow_direction: ComicArrowDirection,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_or_default")]
     language: Language,
 }
 
@@ -623,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_oversized_unknown_version_and_unknown_field_fall_back() {
+    fn corrupt_oversized_and_unknown_version_fall_back() {
         let dir = TempDir::new();
         let path = dir.path().join("settings.json");
 
@@ -660,15 +673,6 @@ mod tests {
 
         std::fs::write(
             &path,
-            br#"{"version":2,"before":1,"after":1,"memory_mib":1,"bogus":true}"#,
-        )
-        .unwrap();
-        let loaded = load_settings_from(&path);
-        assert_eq!(loaded.settings, AppSettings::default());
-        assert!(loaded.warning.is_some());
-
-        std::fs::write(
-            &path,
             br#"{"version":2,"before":1,"after":1,"reading_mode":"book"}"#,
         )
         .unwrap();
@@ -676,24 +680,53 @@ mod tests {
         assert_eq!(loaded.settings, AppSettings::default());
         assert!(loaded.warning.is_some());
 
-        let invalid_language =
-            br#"{"version":3,"before":1,"after":1,"memory_mib":1,"language":"klingon"}"#;
-        std::fs::write(&path, invalid_language).unwrap();
+        let invalid = r#"{"version":4,"before":1,"after":1,"memory_mib":1,"auto_wide":"true"}"#;
+        std::fs::write(&path, invalid).unwrap();
         let loaded = load_settings_from(&path);
         assert_eq!(loaded.settings, AppSettings::default());
         assert!(loaded.warning.is_some());
-        assert_eq!(std::fs::read(&path).unwrap(), invalid_language);
+        assert_eq!(std::fs::read(&path).unwrap(), invalid.as_bytes());
+    }
 
-        for invalid in [
-            r#"{"version":4,"before":1,"after":1,"memory_mib":1,"auto_wide":"true"}"#,
-            r#"{"version":4,"before":1,"after":1,"memory_mib":1,"auto_wide":true,"bogus":true}"#,
-        ] {
-            std::fs::write(&path, invalid).unwrap();
-            let loaded = load_settings_from(&path);
-            assert_eq!(loaded.settings, AppSettings::default());
-            assert!(loaded.warning.is_some());
-            assert_eq!(std::fs::read(&path).unwrap(), invalid.as_bytes());
-        }
+    /// This file stays as it is for all of 1.x.
+    #[test]
+    fn settings_written_by_1_0_are_read_and_written_the_same_way() {
+        // Git may have checked it out with Windows line ends.
+        let written = include_str!("../tests/fixtures/compat/settings.json").replace('\r', "");
+        let dir = TempDir::new();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, &written).unwrap();
+        let loaded = load_settings_from(&path);
+        assert_eq!(loaded.warning, None);
+        let expected = AppSettings {
+            prefetch: PrefetchSettings {
+                before: 2,
+                after: 7,
+                memory_mib: 128,
+            },
+            thumbnails_visible: false,
+            reading_mode: ReadingMode::Book,
+            auto_wide: false,
+            keep_details: false,
+            folder_order: FolderOrder::Newest,
+            comic_arrow_direction: ComicArrowDirection::LeftNext,
+            language: Language::SimplifiedChinese,
+        };
+        assert_eq!(loaded.settings, expected);
+        save_settings_to(&path, &expected).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written.trim_end());
+    }
+
+    #[test]
+    fn additions_of_a_newer_1_x_release_do_not_lose_the_rest() {
+        let dir = TempDir::new();
+        let path = dir.path().join("settings.json");
+        let newer = br#"{"version":5,"before":1,"after":2,"memory_mib":3,"language":"klingon","new":{"a":1}}"#;
+        std::fs::write(&path, newer).unwrap();
+        let loaded = load_settings_from(&path);
+        assert_eq!(loaded.warning, None);
+        assert_eq!(loaded.settings.language, Language::Automatic);
+        assert_eq!(loaded.settings.prefetch.memory_mib, 3);
     }
 
     #[test]

@@ -100,7 +100,8 @@ impl StoredPath {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+// Every 1.x release reads the files of every other: the version stays at 1,
+// fields are only added, always optional, and unknown ones are ignored.
 pub struct BookRecord {
     pub root: StoredPath,
     pub archive_fingerprint: Option<(u64, u64, u32)>,
@@ -153,7 +154,6 @@ pub struct RestoredProgress {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ProgressFile {
     version: u32,
     books: Vec<BookRecord>,
@@ -741,7 +741,6 @@ mod tests {
             b"{not JSON}".to_vec(),
             b"{\"version\":2,\"books\":[]}".to_vec(),
             b"{\"version\":0,\"books\":[]}".to_vec(),
-            b"{\"version\":1,\"books\":[],\"unknown\":true}".to_vec(),
             vec![b'x'; MAX_PROGRESS_BYTES as usize + 1],
             invalid,
         ] {
@@ -753,6 +752,30 @@ mod tests {
             store.record(&source).unwrap();
             assert!(store.save().is_err());
             assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    /// These files stay as they are for all of 1.x.
+    #[cfg(unix)]
+    #[test]
+    fn progress_written_by_1_0_is_read_and_unknown_fields_are_ignored() {
+        let written = include_str!("../tests/fixtures/compat/progress.json");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("progress.json");
+        let newer = written.replacen("\"entry_index\"", "\"new\": [1], \"entry_index\"", 1);
+        for text in [written, &newer] {
+            std::fs::write(&path, text).unwrap();
+            let store = ProgressStore::load_from(&path);
+            assert_eq!(store.warning, None);
+            let book = archive(Path::new("/b.cbz"), 0);
+            assert_eq!(store.restore(&book).unwrap().entry_index, 4);
+            let overrides = [(2, PageOverride::Single), (3, PageOverride::Spread)];
+            assert_eq!(store.overrides_for(&book), BTreeMap::from(overrides));
+            store.save().unwrap();
+            let again: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let original: serde_json::Value = serde_json::from_str(written).unwrap();
+            assert_eq!(again, original, "still written the same way");
         }
     }
 

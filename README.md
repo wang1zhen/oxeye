@@ -22,6 +22,7 @@ A lightweight desktop image viewer and editor built with Rust and GPUI. It focus
 - Resume reading progress in archives.
 - Decoded neighbor preload for quicker navigation.
 - Simple, uncluttered interface.
+- Appears under "Open with" for its formats after installing, and never makes itself the default.
 
 ## Editing and saving
 
@@ -37,7 +38,7 @@ A lightweight desktop image viewer and editor built with Rust and GPUI. It focus
 
 ## Roadmap
 
-Everything up to 0.7.0 is done but not released yet. See [docs/roadmap.md](docs/roadmap.md) for details and current status.
+Everything up to 1.0.0 is done but not released yet. See [docs/roadmap.md](docs/roadmap.md) for details and current status.
 
 ## Download
 

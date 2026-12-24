@@ -336,14 +336,20 @@ separate single-file component.
 
 - Settings are stored at `dirs::config_dir()/oxeye/settings.json`. The file is
   capped at 64 KiB, must use flat schema version 5, and every field is
-  validated. Unknown fields and unsupported versions fall back to defaults with
-  a warning.
+  validated. A file from a newer major version falls back to defaults with a
+  warning.
+- **Compatibility across 1.x.** `settings.json` stays at version 5,
+  `progress.json` and `.oxeye-collage` at version 1. Fields are only added, and
+  always optional. Unknown fields are ignored, and an unknown choice reads as the
+  default one, so an older 1.x can use a newer file; it drops what it does not
+  know when it saves. The files in `tests/fixtures/compat` must never change.
 - Version-1 through version-3 files migrate by preserving existing custom cache
   and reading values; missing newer fields take defaults, including
   `auto_wide = true`. Loading never rewrites the file. A migrated file is
-  written as v4 only on an explicit save.
+  written as v5 only on an explicit save.
 - Fields: `before`, `after`, `memory_mib`, `thumbnails_visible`,
-  `reading_mode`, `comic_arrow_direction`, `auto_wide`, and `language`.
+  `reading_mode`, `comic_arrow_direction`, `auto_wide`, `keep_details`,
+  `folder_order`, and `language`.
 - Saves validate first, write and sync a same-directory `tempfile`, then persist
   atomically. Serialization prevents an older result from winning, and a failed
   save keeps the previous file.
@@ -412,28 +418,16 @@ cargo test --locked real_input_images -- --ignored --nocapture
 cargo test --locked real_input_preload -- --ignored --nocapture
 ```
 
-Status of the unreleased 0.4.0 tree (2026-12-24, Linux, Rust 1.99):
+Status of the unreleased 1.0.0 tree (2026-12-25):
 
-- Formatting, strict Clippy, and the release build pass; 388 tests pass and the
-  2 real-input tests are ignored.
-- Strict Clippy, tests included, also passes for Windows x64, macOS arm64, and
-  macOS x64 when cross-checked from Linux. That proves the code type-checks
-  there, not that it links or runs. The macOS check used
-  `--features gpui_macos/runtime_shaders` and an empty shader file, because
-  Metal's compiler only exists on macOS.
-- Driven with synthetic input on Xvfb and in a throwaway KWin session, in
-  native Wayland windows and through Xwayland: browsing, zoom and pan, Book
-  spreads, CBZ, GIF playback, settings, crop, a real PNG overwrite, collage and
-  rotated-GIF export through the KDE file dialogs, image copy read back by
-  another program, fullscreen, closing, light and dark themes, 1.5x scaling,
-  the 560 x 360 minimum window, and all three languages.
-- `packaging/linux/package.sh` ran in a clean Ubuntu 22.04 container: the deb
-  (9.5 MB) and AppImage (14 MB) need glibc 2.35, and the deb installs, draws a
-  picture, and uninstalls. On 24.04 it draws with both Vulkan and OpenGL ES.
-- The release workflow built and checked all four installers (run 51603886510).
-- Not verified: using the program by hand on Windows or macOS, file drop, and a
-  physical GPU/monitor session.
-
+- Formatting, strict Clippy, 422 tests, and the release build pass on Linux.
+  Clippy also passes for Windows x64 and macOS arm64 when cross-checked.
+- CI passes on Ubuntu and Windows, including a real window and the real trash.
+- Driven with synthetic input on Xvfb, a throwaway KWin session, native Wayland,
+  and Xwayland: every mode, saving through the KDE file dialogs, light and dark
+  themes, 1.5x scaling, the 560 x 360 minimum window, and all three languages.
+- Not verified: using the program by hand on Windows or macOS, file drop, input
+  methods in the rename field, and a physical GPU/monitor session.
 - Linux: Wayland or X11, a Vulkan driver (or EGL with OpenGL ES), and a desktop
   portal for file dialogs. Building needs `build-essential`, `pkg-config`, and
   the fontconfig, xkbcommon (core/X11), Wayland, and X11/XCB (render/shape/xfixes)
@@ -467,8 +461,9 @@ Outputs in `dist/`:
   Menu shortcut, WTFPL license UI, and separate single-file third-party notices
   component. Static CRT build; dumpbin checks for VC++ runtime imports.
 - `oxeye-<version>-macos-universal.dmg` — `Oxeye.app` plus `/Applications` link,
-  macOS 12.0 minimum, ad-hoc signed; `Resources/` contains `LICENSE` and
-  `THIRD_PARTY_NOTICES.md`; **no Developer ID signing or notarization**.
+  macOS 12.0 minimum, hardened runtime, ad-hoc signed unless
+  [signing](#signing) is set up; `Resources/` contains `LICENSE` and
+  `THIRD_PARTY_NOTICES.md`.
 - `oxeye-<version>-linux-amd64.deb` — binary, desktop entry, icons, copyright,
   `/usr/share/doc/oxeye/THIRD_PARTY_NOTICES.md`, and explicit
   Vulkan/EGL/Wayland/portal dependencies.
@@ -478,22 +473,54 @@ Outputs in `dist/`:
   bundle graphics drivers or promise arbitrary-distro compatibility.
 
 Linux binaries use Ubuntu **22.04 / glibc 2.35** as their build baseline.
-Windows is unsigned and may trigger SmartScreen. macOS Gatekeeper may require
-right-click **Open** or approval in System Settings; ad-hoc signing is not
-Developer ID signing. No file associations or macOS file-open Apple Events
-are registered.
+
+### File types
+
+Every installer offers Oxeye for its formats without becoming the default: MIME
+types in the desktop entry, `OpenWithProgids` and `Capabilities` in the MSI, and
+the `Alternate` handler rank in `Info.plist`. Only `.oxeye-collage` belongs to
+Oxeye. macOS delivers files as events, which `app/ui.rs` turns into the same call
+as a dropped file.
+
+### Signing
+
+Without the values below Windows is unsigned and may trigger SmartScreen, and
+macOS Gatekeeper asks for approval in System Settings. The packaging scripts sign
+as soon as they exist in the repository's Actions settings.
+
+| System | Needs | Secrets | Variables |
+| --- | --- | --- | --- |
+| Windows | Azure Artifact Signing account and an app registration with the *Certificate Profile Signer* role | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` |
+| macOS | Apple Developer Program: a *Developer ID Application* certificate and an App Store Connect API key | `MACOS_CERTIFICATE` (`.p12`, base64), `MACOS_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_KEY` (`.p8`, base64), `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER` | |
+
+Neither path has run yet, because no certificate exists.
+
+### Stores
+
+`packaging/stores.py` writes the files for winget, Homebrew, and the AUR from the
+finished installers. The release workflow keeps them as the `store-files`
+artifact. After the release is public (they point to its downloads):
+
+- winget: copy `winget/manifests` into a fork of `microsoft/winget-pkgs` and open
+  a pull request.
+- Homebrew: put `homebrew/Casks/oxeye.rb` into the repository
+  `wang1zhen/homebrew-tap`; then `brew install --cask wang1zhen/tap/oxeye`. The
+  official repository only takes notarized apps.
+- AUR: push `aur/PKGBUILD` and `aur/.SRCINFO` to `oxeye-bin`.
 
 ### Installer verification and release flow
 
 The version appears in `Cargo.toml`, the three packaging scripts, `Info.plist`,
 `main.wxs`, and `release.yml`; change them together.
+`python3 packaging/notices.py` refreshes the list of linked crates.
 
 `.github/workflows/release.yml` builds on Ubuntu 22.04, macOS, and Windows with
 pinned Rust/tools/Actions. It checks deb metadata/install/remove and bundled
 notices, AppImage extract-and-run under Xvfb without FUSE (`packaging/smoke.py`
 checks the drawn pixels) plus notices, DMG
-integrity/mount/universal architectures/ad-hoc signature plus notices, and MSI
-silent install/uninstall/Start Menu/executable DLL imports plus notices.
+integrity/mount/universal architectures/signature plus notices and a picture
+opened the way Finder does it, and MSI silent install/uninstall/Start Menu/
+"Open with" registration/executable DLL imports plus notices.
 Installer execution does not replace interactive GUI or real-hardware checks; no
 macOS Intel hardware run, Gatekeeper/SmartScreen approval, or installer UI
 verification has been performed.
@@ -519,10 +546,9 @@ maintainer run `gh release edit v<version> --draft=false`.
 
 ## Known limits
 
-- TIFF and ICO cannot be edited, and archive members only saved as a copy.
-- Edits apply to every frame of a GIF; frames cannot be added, removed, or
-  retimed. GIF has no partial transparency, so soft edges become hard.
-- A collage is not stored between runs.
+- TIFF and ICO cannot be edited. Archive members can only be saved as a copy,
+  and AVIF only in another format.
+- GIF has no partial transparency, so soft edges become hard.
 - JPEG edits off the block grid, and all edits of progressive JPEGs, are lossy
   re-encodes. WebP is lossless-only and may grow.
 - Everything is shown as sRGB; the monitor's own profile is not used. CMYK and

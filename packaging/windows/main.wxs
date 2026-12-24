@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
-  <Package Name="Oxeye" Manufacturer="wang1zhen" Version="0.7.0"
+  <Package Name="Oxeye" Manufacturer="wang1zhen" Version="1.0.0"
            Language="1033" Scope="perMachine"
            UpgradeCode="6A6A9FE8-D8E1-47B9-8375-66AFA4A9D444">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Oxeye is already installed." />
@@ -19,6 +19,63 @@
                       WorkingDirectory="INSTALLFOLDER" />
           </File>
         </Component>
+        <!-- Lists Oxeye under "Open with" and in Settings > Default apps. The
+             default for a type is never touched, except for Oxeye's own. -->
+        <Component Id="FileTypes" Guid="*" Bitness="always64">
+          <RegistryKey Root="HKLM" Key="Software\Oxeye" ForceDeleteOnUninstall="yes">
+            <RegistryValue Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+            <RegistryKey Key="Capabilities">
+              <RegistryValue Name="ApplicationName" Type="string" Value="Oxeye" />
+              <RegistryValue Name="ApplicationDescription" Type="string" Value="Lightweight image viewer and editor" />
+              <RegistryKey Key="FileAssociations">
+                <RegistryValue Name=".png" Type="string" Value="Oxeye.Image" />
+                <RegistryValue Name=".jpg" Type="string" Value="Oxeye.Image" />
+                <RegistryValue Name=".jpeg" Type="string" Value="Oxeye.Image" />
+                <RegistryValue Name=".gif" Type="string" Value="Oxeye.Image" />
+                <RegistryValue Name=".webp" Type="string" Value="Oxeye.Image" />
+                <RegistryValue Name=".avif" Type="string" Value="Oxeye.Image" />
+                <RegistryValue Name=".bmp" Type="string" Value="Oxeye.Image" />
+                <RegistryValue Name=".ico" Type="string" Value="Oxeye.Image" />
+                <RegistryValue Name=".tif" Type="string" Value="Oxeye.Image" />
+                <RegistryValue Name=".tiff" Type="string" Value="Oxeye.Image" />
+                <RegistryValue Name=".cbz" Type="string" Value="Oxeye.Comic" />
+                <RegistryValue Name=".cbr" Type="string" Value="Oxeye.Comic" />
+                <RegistryValue Name=".cb7" Type="string" Value="Oxeye.Comic" />
+                <RegistryValue Name=".oxeye-collage" Type="string" Value="Oxeye.Collage" />
+              </RegistryKey>
+            </RegistryKey>
+          </RegistryKey>
+          <RegistryValue Root="HKLM" Key="Software\RegisteredApplications" Name="Oxeye" Type="string" Value="Software\Oxeye\Capabilities" />
+          <RegistryKey Root="HKLM" Key="Software\Classes\Oxeye.Image" ForceDeleteOnUninstall="yes">
+            <RegistryValue Type="string" Value="Image" />
+            <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#OxeyeExe]&quot;,0" />
+            <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#OxeyeExe]&quot; &quot;%1&quot;" />
+          </RegistryKey>
+          <RegistryKey Root="HKLM" Key="Software\Classes\Oxeye.Comic" ForceDeleteOnUninstall="yes">
+            <RegistryValue Type="string" Value="Comic Book Archive" />
+            <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#OxeyeExe]&quot;,0" />
+            <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#OxeyeExe]&quot; &quot;%1&quot;" />
+          </RegistryKey>
+          <RegistryKey Root="HKLM" Key="Software\Classes\Oxeye.Collage" ForceDeleteOnUninstall="yes">
+            <RegistryValue Type="string" Value="Oxeye Collage Arrangement" />
+            <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#OxeyeExe]&quot;,0" />
+            <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#OxeyeExe]&quot; &quot;%1&quot;" />
+          </RegistryKey>
+          <RegistryValue Root="HKLM" Key="Software\Classes\.png\OpenWithProgids" Name="Oxeye.Image" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.jpg\OpenWithProgids" Name="Oxeye.Image" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.jpeg\OpenWithProgids" Name="Oxeye.Image" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.gif\OpenWithProgids" Name="Oxeye.Image" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.webp\OpenWithProgids" Name="Oxeye.Image" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.avif\OpenWithProgids" Name="Oxeye.Image" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.bmp\OpenWithProgids" Name="Oxeye.Image" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.ico\OpenWithProgids" Name="Oxeye.Image" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.tif\OpenWithProgids" Name="Oxeye.Image" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.tiff\OpenWithProgids" Name="Oxeye.Image" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.cbz\OpenWithProgids" Name="Oxeye.Comic" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.cbr\OpenWithProgids" Name="Oxeye.Comic" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.cb7\OpenWithProgids" Name="Oxeye.Comic" Type="string" Value="" />
+          <RegistryValue Root="HKLM" Key="Software\Classes\.oxeye-collage" Type="string" Value="Oxeye.Collage" />
+        </Component>
         <Component Id="License" Guid="*" Bitness="always64">
           <File Id="License" Source="$(var.SourceDir)\LICENSE" KeyPath="yes" />
         </Component>
@@ -30,6 +87,7 @@
     <StandardDirectory Id="ProgramMenuFolder" />
     <Feature Id="MainFeature" Title="Oxeye" Level="1">
       <ComponentRef Id="Application" />
+      <ComponentRef Id="FileTypes" />
       <ComponentRef Id="License" />
       <ComponentRef Id="ThirdPartyNotices" />
     </Feature>

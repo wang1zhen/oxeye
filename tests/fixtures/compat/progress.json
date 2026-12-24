@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "books": [
+    {
+      "root": {
+        "unix": [47, 98, 46, 99, 98, 122]
+      },
+      "archive_fingerprint": [123, 456, 789],
+      "entry_index": 4,
+      "entry_name": "folder/page4.png",
+      "overrides": {
+        "2": "single",
+        "3": "spread"
+      },
+      "last_read_secs": 1700000000
+    }
+  ]
+}

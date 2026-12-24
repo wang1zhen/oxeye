@@ -32,16 +32,18 @@
 - A frames mode that rearranges a GIF or builds one from images.
 - Collage arrangements as files.
 
+## Unreleased: 1.0.0
+
+- Optional "Open with" registration on all three systems.
+- Settings, progress, and collage files are kept compatible across 1.x, held in
+  place by files in `tests/fixtures/compat`.
+- Signing, notarization, and store files are built into the release workflow.
+  They wait for certificates and for the first published release; see
+  [development notes](development.md#signing).
+
 ## Next
 
-Each milestone ships on its own, and later ones may be reordered.
-
-**1.0.0 — easy to install and trust**
-
-- Signed Windows installer; signed and notarized macOS app. Both need paid
-  certificates.
-- Packages for winget, Homebrew, and the AUR.
-- Settings and progress files keep working across 1.x versions.
+Nothing is planned after 1.0.0 yet.
 
 ## Released
 
@@ -108,7 +110,7 @@ Each milestone ships on its own, and later ones may be reordered.
 ## Deliberately out of scope
 
 - Full layer editor, filters/color grading, video, cloud sync, plugin system.
-- Automatic updates, file association registration.
+- Automatic updates, and becoming the default program for a format.
 - CBR writing/compression, encrypted archives, PDF, nested archives.
 - Traditional Chinese remains unsupported; the UI and README are available in
   English, Simplified Chinese, and Japanese.

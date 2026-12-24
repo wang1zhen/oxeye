@@ -34,7 +34,7 @@ jobs:
           from pathlib import Path
           manifest = Path("Cargo.toml").read_text().split("[dependencies]")[0]
           version = re.search(r'^version = "([^"]+)"$', manifest, re.M).group(1)
-          assert version == "0.7.0", "Update installer versions and artifact names for a new release"
+          assert version == "1.0.0", "Update installer versions and artifact names for a new release"
           if os.environ["REF_TYPE"] == "tag":
               assert os.environ["REF_NAME"] == f"v{version}", "Tag must match Cargo.toml"
           PY
@@ -54,7 +54,7 @@ jobs:
             libwayland-dev libfontconfig-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
             libxcb-shape0-dev libxcb-xfixes0-dev \
             libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri fonts-dejavu-core python3-pip \
-            desktop-file-utils squashfs-tools file curl xvfb xauth dbus-x11
+            desktop-file-utils shared-mime-info xdg-utils squashfs-tools file curl xvfb xauth dbus-x11
       - name: Install Rust 1.98.1
         run: rustup toolchain install 1.98.1 --profile minimal
       - name: Package deb and AppImage
@@ -62,19 +62,22 @@ jobs:
       - name: Inspect and install/uninstall deb
         run: |
           desktop-file-validate packaging/linux/oxeye.desktop
-          dpkg-deb --info dist/oxeye-0.7.0-linux-amd64.deb
-          dpkg-deb --contents dist/oxeye-0.7.0-linux-amd64.deb
-          sudo apt-get install -y ./dist/oxeye-0.7.0-linux-amd64.deb
+          dpkg-deb --info dist/oxeye-1.0.0-linux-amd64.deb
+          dpkg-deb --contents dist/oxeye-1.0.0-linux-amd64.deb
+          sudo apt-get install -y ./dist/oxeye-1.0.0-linux-amd64.deb
           test -x /usr/bin/oxeye
           test -f /usr/share/doc/oxeye/copyright
           test -f /usr/share/doc/oxeye/THIRD_PARTY_NOTICES.md
           test -f /usr/share/icons/hicolor/512x512/apps/oxeye.png
+          touch "$RUNNER_TEMP/a.oxeye-collage"
+          test "$(xdg-mime query filetype "$RUNNER_TEMP/a.oxeye-collage")" = application/x-oxeye-collage
+          test "$(oxeye --version)" = "oxeye 1.0.0"
           desktop-file-validate /usr/share/applications/oxeye.desktop
           sudo apt-get remove -y oxeye
           test ! -e /usr/bin/oxeye
       - name: Extract and launch AppImage without FUSE
         run: |
-          image="$GITHUB_WORKSPACE/dist/oxeye-0.7.0-linux-x86_64.AppImage"
+          image="$GITHUB_WORKSPACE/dist/oxeye-1.0.0-linux-x86_64.AppImage"
           chmod +x "$image"
           mkdir -p "$RUNNER_TEMP/oxeye-extract"
           (cd "$RUNNER_TEMP/oxeye-extract" && "$image" --appimage-extract)
@@ -112,10 +115,16 @@ jobs:
       - name: Install Rust 1.98.1
         run: rustup toolchain install 1.98.1 --profile minimal
       - name: Package universal DMG
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
         run: bash packaging/macos/package.sh
       - name: Verify and mount DMG
         run: |
-          image=dist/oxeye-0.7.0-macos-universal.dmg
+          image=dist/oxeye-1.0.0-macos-universal.dmg
           hdiutil verify "$image"
           mount="$RUNNER_TEMP/oxeye-mount"
           mkdir -p "$mount"
@@ -127,6 +136,20 @@ jobs:
           plutil -lint "$mount/Oxeye.app/Contents/Info.plist"
           lipo "$mount/Oxeye.app/Contents/MacOS/oxeye" -verify_arch arm64 x86_64
           codesign --verify --deep --strict --verbose=2 "$mount/Oxeye.app"
+          cp -R "$mount/Oxeye.app" "$RUNNER_TEMP/Oxeye.app"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Open a picture the way Finder does
+        run: |
+          python -m pip install --quiet pillow
+          python packaging/smoke.py dist/macos-smoke.png open -W -n -a "$RUNNER_TEMP/Oxeye.app"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: macos-smoke-logs
+          path: dist/*-smoke.*
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: installers-macos
@@ -142,32 +165,48 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: "8.0.408"
+          dotnet-version: |
+            8.0.408
+            10.0.x
       - name: Install Rust 1.98.1
         run: rustup toolchain install 1.98.1 --profile minimal
       - name: Package MSI
         shell: pwsh
+        env:
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         run: ./packaging/windows/package.ps1
       - name: Silent MSI install and uninstall
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $msi = (Resolve-Path "dist/oxeye-0.7.0-windows-x86_64.msi").Path
+          $msi = (Resolve-Path "dist/oxeye-1.0.0-windows-x86_64.msi").Path
           $installLog = Join-Path $PWD "dist/msi-install.log"
           $uninstallLog = Join-Path $PWD "dist/msi-uninstall.log"
           $exe = Join-Path $env:ProgramFiles "Oxeye/oxeye.exe"
           $shortcut = Join-Path $env:ProgramData "Microsoft/Windows/Start Menu/Programs/Oxeye.lnk"
+          $classes = "Registry::HKEY_LOCAL_MACHINE\Software\Classes"
+          $before = (Get-Item "$classes\.png").GetValue("")
           try {
               $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$msi`" /qn /norestart /l*v `"$installLog`""
               if ($process.ExitCode -notin @(0, 3010)) { throw "MSI install failed: $($process.ExitCode)" }
               if (!(Test-Path $exe)) { throw "Installed executable missing" }
               if (!(Test-Path (Join-Path $env:ProgramFiles "Oxeye/THIRD_PARTY_NOTICES.md"))) { throw "Third-party notices missing" }
               if (!(Test-Path $shortcut)) { throw "Start Menu shortcut missing" }
+              if ((Get-Item "$classes\.png\OpenWithProgids").GetValueNames() -notcontains "Oxeye.Image") { throw "Not offered for PNG" }
+              if ((Get-Item "$classes\.png").GetValue("") -ne $before) { throw "The default for PNG changed" }
+              $command = (Get-Item "$classes\Oxeye.Image\shell\open\command").GetValue("")
+              if ($command -ne "`"$exe`" `"%1`"".Replace("/", "\")) { throw "Wrong open command: $command" }
           } finally {
               $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/x `"$msi`" /qn /norestart /l*v `"$uninstallLog`""
               if ($process.ExitCode -notin @(0, 3010)) { throw "MSI uninstall failed: $($process.ExitCode)" }
           }
           if ((Test-Path $exe) -or (Test-Path $shortcut)) { throw "Uninstall left application files" }
+          if ((Test-Path "$classes\Oxeye.Image") -or (Test-Path "$classes\.oxeye-collage")) { throw "Uninstall left registry keys" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: installers-windows
@@ -180,9 +219,30 @@ jobs:
           path: dist/msi-*.log
           if-no-files-found: ignore
 
+  stores:
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: installers-*
+          merge-multiple: true
+          path: dist
+      - name: Write winget, Homebrew, and AUR files
+        run: python3 packaging/stores.py dist stores
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: store-files
+          path: stores
+          include-hidden-files: true
+          if-no-files-found: error
+
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-    needs: [linux, macos, windows]
+    needs: [linux, macos, windows, stores]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -198,10 +258,10 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           expected = {
-              "oxeye-0.7.0-linux-amd64.deb",
-              "oxeye-0.7.0-linux-x86_64.AppImage",
-              "oxeye-0.7.0-macos-universal.dmg",
-              "oxeye-0.7.0-windows-x86_64.msi",
+              "oxeye-1.0.0-linux-amd64.deb",
+              "oxeye-1.0.0-linux-x86_64.AppImage",
+              "oxeye-1.0.0-macos-universal.dmg",
+              "oxeye-1.0.0-windows-x86_64.msi",
           }
           assert {p.name for p in Path(".").iterdir()} == expected, "Expected exactly four installers"
           PY
@@ -212,8 +272,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
+          WINDOWS_NOTE: ${{ vars.AZURE_SIGNING_ENDPOINT == '' && 'Windows is unsigned (SmartScreen may warn).' || 'The Windows installer is signed.' }}
+          MACOS_SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
         run: |
+          macos_note="The macOS app is signed and notarized."
+          if [ "$MACOS_SIGNED" != true ]; then
+            macos_note="The macOS app is ad-hoc signed, not notarized; use right-click Open or approve it in System Settings."
+          fi
           gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes \
             --title "Oxeye $RELEASE_TAG" \
-            --notes "Windows is unsigned (SmartScreen may warn). macOS 12 or later; the app is ad-hoc signed, not notarized; use right-click Open or approve it in System Settings. Linux baseline: Ubuntu 22.04 / glibc 2.35; AppImage needs host Vulkan (or OpenGL ES through EGL) and a desktop portal. See SHA256SUMS to verify downloads." \
+            --notes "$WINDOWS_NOTE $macos_note macOS 12 or later. Linux baseline: Ubuntu 22.04 / glibc 2.35; AppImage needs host Vulkan (or OpenGL ES through EGL) and a desktop portal. See SHA256SUMS to verify downloads." \
             dist/*.deb dist/*.AppImage dist/*.dmg dist/*.msi dist/SHA256SUMS

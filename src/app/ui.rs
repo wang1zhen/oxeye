@@ -30,7 +30,17 @@ actions!(oxeye, [Quit]);
 const WHEEL_LINE: f32 = 8.;
 
 pub fn run(initial: Option<PathBuf>) {
-    platform_application().run(move |cx| {
+    // macOS hands over files as events, not arguments, and may do so before
+    // the window exists.
+    let ctx = Ctx::default();
+    let (sender, opened) = mpsc::channel();
+    let wake = ctx.clone();
+    let application = platform_application();
+    application.on_open_urls(move |urls| {
+        let _ = sender.send(urls.iter().filter_map(|url| file_of(url)).collect());
+        wake.request_repaint();
+    });
+    application.run(move |cx| {
         let bounds = Bounds::centered(None, size(px(1060.), px(760.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -46,7 +56,7 @@ pub fn run(initial: Option<PathBuf>) {
         let opened = cx.open_window(options, |window, cx| {
             let loaded = settings::load_settings();
             let app = Oxeye::from_settings(initial, loaded.settings, loaded.warning);
-            cx.new(|cx| Shell::new(app, window, cx))
+            cx.new(|cx| Shell::new(app, ctx, opened, window, cx))
         });
         if let Err(error) = opened {
             eprintln!("oxeye: cannot open a window: {error:#}");
@@ -54,6 +64,24 @@ pub fn run(initial: Option<PathBuf>) {
         }
         cx.activate(true);
     });
+}
+
+/// The path in a `file:` URL.
+fn file_of(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let encoded = &rest.as_bytes()[rest.find('/')?..];
+    let mut path = Vec::with_capacity(encoded.len());
+    let mut at = 0;
+    while at < encoded.len() {
+        let digits = encoded.get(at + 1..at + 3);
+        let byte = digits
+            .filter(|_| encoded[at] == b'%')
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        path.push(byte.unwrap_or(encoded[at]));
+        at += if byte.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8(path).ok().map(PathBuf::from)
 }
 
 fn platform_application() -> gpui::Application {
@@ -252,6 +280,8 @@ fn strip_cell(
 struct Shell {
     app: Oxeye,
     ctx: Ctx,
+    /// Files the system asked to open.
+    opened: Receiver<Vec<PathBuf>>,
     focus: FocusHandle,
     tiles: TileTextures,
     thumbs: HashMap<SourceRef, (Arc<RgbaImage>, Arc<RenderImage>)>,
@@ -466,8 +496,13 @@ fn cursor_style(cursor: Cursor) -> CursorStyle {
 }
 
 impl Shell {
-    fn new(app: Oxeye, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let ctx = Ctx::default();
+    fn new(
+        app: Oxeye,
+        ctx: Ctx,
+        opened: Receiver<Vec<PathBuf>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
@@ -503,6 +538,9 @@ impl Shell {
                 // nothing is painted, so a save can finish and close it.
                 let alive = handle.update(cx, |_, window, cx| {
                     shell.update(cx, |shell, cx| {
+                        while let Ok(paths) = shell.opened.try_recv() {
+                            shell.app.drop_files(paths, &shell.ctx);
+                        }
                         shell.app.logic(&shell.ctx);
                         shell.run_commands(window, cx);
                         cx.notify();
@@ -518,6 +556,7 @@ impl Shell {
         Self {
             app,
             ctx,
+            opened,
             focus,
             tiles: TileTextures::default(),
             thumbs: HashMap::new(),
@@ -2813,5 +2852,18 @@ mod tests {
         assert_eq!(textures.retire().len(), 1);
         assert_eq!(textures.retire().len(), 1);
         assert!(textures.map.is_empty());
+    }
+
+    #[test]
+    fn file_urls_become_paths() {
+        let path = |url| file_of(url).map(|path| path.to_string_lossy().into_owned());
+        assert_eq!(path("file:///a/b.png").unwrap(), "/a/b.png");
+        assert_eq!(
+            path("file://localhost/a%20b/%E5%9B%BE.png").unwrap(),
+            "/a b/图.png"
+        );
+        assert_eq!(path("file:///100%.png").unwrap(), "/100%.png");
+        assert_eq!(path("https://example.com/a.png"), None);
+        assert_eq!(path("file://"), None);
     }
 }

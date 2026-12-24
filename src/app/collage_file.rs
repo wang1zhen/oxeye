@@ -258,6 +258,26 @@ mod tests {
         assert_eq!(source.display_name(), "2.png");
     }
 
+    /// This file stays as it is for all of 1.x.
+    #[test]
+    fn an_arrangement_written_by_1_0_is_read() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/compat");
+        let read = load(&folder.join("arrangement.oxeye-collage")).unwrap();
+        assert_eq!(read.columns, [1, 2]);
+        assert_eq!(
+            (read.gap, read.background, read.shape, read.size),
+            (16, 3, 2, 1)
+        );
+        let (source, place) = read.cells[0].as_ref().unwrap();
+        assert_eq!(*source, SourceRef::file(&folder.join("sub/a.png")));
+        assert_eq!(
+            (place.turns, place.zoom, place.center),
+            (1, 2., [0.25, 0.75])
+        );
+        assert_eq!(read.cells[1], None);
+        assert!(!read.cells[2].as_ref().unwrap().1.fill);
+    }
+
     #[test]
     fn unusable_files_are_refused_and_wild_numbers_tamed() {
         let directory = tempfile::tempdir().unwrap();
