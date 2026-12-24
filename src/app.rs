@@ -2028,7 +2028,7 @@ impl Oxeye {
         }
         let member = match &source {
             SourceRef::Archive { index, .. } => *index,
-            SourceRef::File(_) => position,
+            SourceRef::File(_) => 0,
         };
         if self.progress.warning.is_none()
             && self.progress.set_override(&source, member, mode).is_ok()
@@ -2439,7 +2439,7 @@ impl Oxeye {
     /// picked up by [`Self::poll_opening`]; a later open replaces it.
     pub fn request_open(&mut self, path: PathBuf, ctx: &Ctx) {
         if collage_file::is_arrangement(&path) {
-            if !self.editing() {
+            if self.may_arrange() {
                 self.open_arrangement(path, ctx);
             }
             return;
@@ -2551,7 +2551,12 @@ impl Oxeye {
                     let overrides = self.progress.overrides_for(&selected);
                     self.page_overrides = translate_overrides(overrides, &self.siblings);
                 } else {
-                    self.page_overrides = self.progress.overrides_for(&selected);
+                    // The record of a file is about that file alone. Versions
+                    // before 1.0 kept it under its place in the folder then.
+                    let own = self.progress.overrides_for(&selected);
+                    let place = source_index(Some(&selected), &self.siblings);
+                    let own = own.into_values().next();
+                    self.page_overrides = place.zip(own).into_iter().collect();
                 }
                 self.load(ctx, selected, false);
             }
@@ -3194,6 +3199,7 @@ impl Oxeye {
             || self.close_state.requested
             || self.busy()
             || self.loading_file
+            || self.files.running()
             || self.tiled.is_none()
         {
             return;

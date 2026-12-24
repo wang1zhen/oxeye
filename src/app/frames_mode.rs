@@ -48,6 +48,10 @@ enum Done {
 pub(super) struct Frames {
     pub open: bool,
     pub shots: Vec<Shot>,
+    /// The picture all this began with, even once its frames are deleted.
+    origin: Option<SourceRef>,
+    /// Where the running load puts the next picture.
+    insert_at: usize,
     /// Selected frames run from here to `active`, either way round.
     anchor: usize,
     pub active: usize,
@@ -73,6 +77,8 @@ impl Default for Frames {
         Self {
             open: false,
             shots: Vec::new(),
+            origin: None,
+            insert_at: 0,
             anchor: 0,
             active: 0,
             side: 1,
@@ -119,6 +125,19 @@ impl Frames {
         self.shots.first().map_or((0, 0), |shot| {
             limited(shot.pixels.dimensions(), SIDES[self.side])
         })
+    }
+
+    /// Memory for all pictures, including those that only undo steps need.
+    fn held_bytes(&self, added: &[Shot]) -> u64 {
+        let undone = self.undo.iter().flat_map(|(shots, ..)| shots);
+        let mut seen = std::collections::HashSet::new();
+        self.shots
+            .iter()
+            .chain(added)
+            .chain(undone)
+            .filter(|shot| seen.insert(Arc::as_ptr(&shot.pixels)))
+            .map(|shot| shot.pixels.as_raw().len() as u64)
+            .sum()
     }
 
     fn remember(&mut self) {
@@ -168,11 +187,7 @@ impl Oxeye {
             self.close_frames(ctx);
             return;
         }
-        if self.editing()
-            || self.edit_pending.is_some()
-            || self.settings_draft.is_some()
-            || self.close_state.requested
-        {
+        if !self.may_arrange() {
             return;
         }
         self.cancel_navigation();
@@ -182,8 +197,10 @@ impl Oxeye {
         let current = current.or_else(|| self.selected.clone());
         // Coming back to the same picture resumes; another one starts afresh.
         if let Some(source) = current
+            && self.frames.origin.as_ref() != Some(&source)
             && !self.frames.shots.iter().any(|shot| shot.source == source)
         {
+            self.frames.origin = Some(source.clone());
             self.frames.shots.clear();
             self.frames.undo.clear();
             self.frames.offset = 0.;
@@ -219,6 +236,7 @@ impl Oxeye {
             let end = self.frames.selection().end - 1;
             self.frames.select(end, false);
         }
+        self.frames.insert_at = self.frames.selection().end;
         let sender = self.frames.sender.clone();
         let repaint = ctx.clone();
         std::thread::spawn(move || {
@@ -600,9 +618,12 @@ impl Oxeye {
                 return;
             }
         };
-        let shots = self.frames.shots.iter().chain(&added);
-        let bytes: u64 = shots.map(|shot| shot.pixels.as_raw().len() as u64).sum();
-        if bytes > MAX_BYTES || self.frames.shots.len() + added.len() > MAX_FRAMES {
+        while self.frames.held_bytes(&added) > MAX_BYTES && !self.frames.undo.is_empty() {
+            self.frames.undo.remove(0);
+        }
+        if self.frames.held_bytes(&added) > MAX_BYTES
+            || self.frames.shots.len() + added.len() > MAX_FRAMES
+        {
             self.frames.stop_loading();
             let message = self.text().frames_too_many.to_owned();
             self.set_feedback(FeedbackKind::Error, message, ctx);
@@ -615,12 +636,23 @@ impl Oxeye {
             frames.side = if loop_mode.is_some() { 3 } else { 1 };
             frames.loop_mode = loop_mode.unwrap_or(LoopMode::Infinite);
             frames.shots = added;
+            frames.insert_at = frames.shots.len();
             frames.select(0, false);
         } else {
-            let at = frames.selection().end;
-            let last = at + added.len() - 1;
+            let (at, count) = (frames.insert_at, added.len());
+            let following = frames.selection() == (at - 1..at);
             frames.shots.splice(at..at, added);
-            frames.select(last, false);
+            frames.insert_at = at + count;
+            if following {
+                frames.select(at + count - 1, false);
+            } else {
+                // Someone selected other frames meanwhile; those stay selected.
+                for index in [&mut frames.anchor, &mut frames.active] {
+                    if *index >= at {
+                        *index += count;
+                    }
+                }
+            }
         }
         ctx.request_repaint();
     }
@@ -856,6 +888,33 @@ mod tests {
         assert!(app.frame_tiles().is_none() && !app.frames.is_playing());
         press(&mut app, Key::Escape, false, false, &ctx);
         assert!(!app.editing());
+    }
+
+    #[test]
+    fn pictures_arrive_in_order_and_deleting_the_first_keeps_the_session() {
+        let ctx = Ctx::default();
+        let (_directory, paths) = folder();
+        let mut app = test_app();
+        app.open_path(paths[0].clone(), &ctx);
+        app.toggle_frames(&ctx);
+        settle(&mut app, &ctx);
+        // By hand, to select something between two arrivals.
+        app.frames.loading = Some(Arc::new(AtomicBool::new(false)));
+        app.frames.insert_at = 1;
+        let never = AtomicBool::new(false);
+        app.add_shots(load(&SourceRef::file(&paths[1]), &never), &ctx);
+        app.select_frame(0, false, &ctx);
+        app.add_shots(load(&SourceRef::file(&paths[2]), &never), &ctx);
+        app.frames.loading = None;
+        assert_eq!((reds(&app), app.frames.active), (vec![10, 90, 200], 0));
+
+        app.delete_frames(&ctx);
+        let held = app.frames.held_bytes(&[]);
+        assert_eq!(held, 3 * 40 * 20 * 4, "undo still holds the deleted one");
+        app.toggle_frames(&ctx);
+        app.toggle_frames(&ctx);
+        assert_eq!(reds(&app), [90, 200]);
+        assert!(app.frames.can_undo());
     }
 
     #[test]

@@ -85,7 +85,8 @@ pub(super) fn save(path: &Path, arrangement: &Arrangement) -> Result<(), String>
         .map_err(|error| error.to_string())
 }
 
-pub(super) fn load(path: &Path) -> Result<Arrangement, String> {
+/// Also says which pages could not be found; their cells stay empty.
+pub(super) fn load(path: &Path) -> Result<(Arrangement, Vec<String>), String> {
     let bad = |what: &str| format!("{}: {what}", path.display());
     let bytes = model::source::read_source_bytes(&SourceRef::file(path), MAX_FILE_BYTES)?;
     // The version first: a newer file may not have today's fields.
@@ -106,16 +107,17 @@ pub(super) fn load(path: &Path) -> Result<Arrangement, String> {
     }
     let folder = path.parent().unwrap_or(Path::new(""));
     let count = document.columns.iter().copied().map(usize::from).sum();
+    let mut missing = Vec::new();
     let mut cells = Vec::with_capacity(count);
     for picture in document.cells.into_iter().take(count) {
-        cells.push(match picture {
-            Some(picture) => Some((find(&picture, folder)?, placement(&picture))),
-            None => None,
-        });
+        cells.push(picture.and_then(|picture| {
+            let source = find(&picture, folder).map_err(|error| missing.push(error));
+            Some((source.ok()?, placement(&picture)))
+        }));
     }
     cells.resize_with(count, || None);
     let known = |position: Option<usize>, what| position.ok_or_else(|| bad(what));
-    Ok(Arrangement {
+    let arrangement = Arrangement {
         gap: document.gap.min(MAX_GAP),
         background: known(
             BACKGROUNDS
@@ -133,7 +135,8 @@ pub(super) fn load(path: &Path) -> Result<Arrangement, String> {
         )?,
         columns: document.columns,
         cells,
-    })
+    };
+    Ok((arrangement, missing))
 }
 
 fn written_path(picture: &Path, folder: &Path) -> Result<String, String> {
@@ -262,7 +265,8 @@ mod tests {
     #[test]
     fn an_arrangement_written_by_1_0_is_read() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/compat");
-        let read = load(&folder.join("arrangement.oxeye-collage")).unwrap();
+        let (read, missing) = load(&folder.join("arrangement.oxeye-collage")).unwrap();
+        assert!(missing.is_empty());
         assert_eq!(read.columns, [1, 2]);
         assert_eq!(
             (read.gap, read.background, read.shape, read.size),
@@ -292,7 +296,7 @@ mod tests {
             std::fs::write(&path, value.to_string()).unwrap();
             load(&path)
         };
-        let tamed = load_with(&|_| {}).unwrap();
+        let (tamed, _) = load_with(&|_| {}).unwrap();
         assert_eq!(tamed.gap, MAX_GAP);
         let (_, place) = tamed.cells[0].as_ref().unwrap();
         assert_eq!(
@@ -303,7 +307,9 @@ mod tests {
         assert!(load_with(&|value| value["columns"] = serde_json::json!([])).is_err());
         assert!(load_with(&|value| value["columns"] = serde_json::json!([200])).is_err());
         assert!(load_with(&|value| value["long_side"] = 5.into()).is_err());
-        assert!(load_with(&|value| value["cells"][0]["page"] = "p".into()).is_err());
+        let page = |value: &mut serde_json::Value| value["cells"][0]["page"] = "p".into();
+        let (rest, missing) = load_with(&page).unwrap();
+        assert_eq!((rest.cells, missing.len()), (vec![None], 1));
         std::fs::write(&path, "{").unwrap();
         assert!(load(&path).is_err());
     }

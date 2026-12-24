@@ -54,7 +54,7 @@ jobs:
             libwayland-dev libfontconfig-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
             libxcb-shape0-dev libxcb-xfixes0-dev \
             libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri fonts-dejavu-core python3-pip \
-            desktop-file-utils shared-mime-info xdg-utils squashfs-tools file curl xvfb xauth dbus-x11
+            desktop-file-utils shared-mime-info libglib2.0-bin squashfs-tools file curl xvfb xauth dbus-x11
       - name: Install Rust 1.98.1
         run: rustup toolchain install 1.98.1 --profile minimal
       - name: Package deb and AppImage
@@ -69,8 +69,8 @@ jobs:
           test -f /usr/share/doc/oxeye/copyright
           test -f /usr/share/doc/oxeye/THIRD_PARTY_NOTICES.md
           test -f /usr/share/icons/hicolor/512x512/apps/oxeye.png
-          touch "$RUNNER_TEMP/a.oxeye-collage"
-          test "$(xdg-mime query filetype "$RUNNER_TEMP/a.oxeye-collage")" = application/x-oxeye-collage
+          echo '{}' > "$RUNNER_TEMP/a.oxeye-collage"
+          gio info -a standard::content-type "$RUNNER_TEMP/a.oxeye-collage" | grep -F application/x-oxeye-collage
           test "$(oxeye --version)" = "oxeye 1.0.0"
           desktop-file-validate /usr/share/applications/oxeye.desktop
           sudo apt-get remove -y oxeye

@@ -982,7 +982,7 @@ fn book_wide_toggle_cycles_single_spread_auto_through_real_reloads() {
 }
 
 #[test]
-fn single_wide_toggle_persists_file_position_without_reloading_or_changing_mode() {
+fn single_wide_toggle_persists_for_the_file_without_reloading_or_changing_mode() {
     let directory = tempfile::tempdir().unwrap();
     let first = directory.path().join("1.png");
     let second = directory.path().join("2.png");
@@ -1010,14 +1010,26 @@ fn single_wide_toggle_persists_file_position_without_reloading_or_changing_mode(
     assert!(!app.progress_dirty, "close flushes the override");
     assert_eq!(
         ProgressStore::load_from(&progress).overrides_for(&SourceRef::file(&second)),
-        BTreeMap::from([(1, PageOverride::Single)]),
+        BTreeMap::from([(0, PageOverride::Single)]),
     );
     let mut reopened = test_app_at(&progress);
-    reopened.open_path(second, &ctx);
+    reopened.open_path(second.clone(), &ctx);
     finish_load(&mut reopened, &ctx);
     assert_eq!(
         reopened.page_overrides,
         BTreeMap::from([(1, PageOverride::Single)])
+    );
+
+    // In another order the choice moves along with the file.
+    let mut reopened = test_app_at(&progress);
+    reopened.settings.folder_order = settings::FolderOrder::Newest;
+    let file = std::fs::File::options().write(true).open(&first).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    reopened.open_path(second, &ctx);
+    finish_load(&mut reopened, &ctx);
+    assert_eq!(
+        reopened.page_overrides,
+        BTreeMap::from([(0, PageOverride::Single)])
     );
 }
 

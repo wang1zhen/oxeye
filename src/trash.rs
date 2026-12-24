@@ -39,13 +39,18 @@ mod platform {
         trash_in(path, &home.join("Trash"), user).map_err(|error| error.to_string())
     }
 
-    fn device(path: &Path) -> io::Result<u64> {
-        fs::symlink_metadata(path).map(|metadata| metadata.dev())
+    /// The volume a folder is on, wherever a link to it may be.
+    fn device(folder: &Path) -> io::Result<u64> {
+        fs::metadata(folder).map(|metadata| metadata.dev())
     }
 
     pub(super) fn trash_in(path: &Path, home: &Path, user: u32) -> io::Result<()> {
-        let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let volume = device(path)?;
+        // Links on the way are resolved, or the walk up to the top of the volume
+        // would stop at them. The file itself may be a link and stays one.
+        let folder = &path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let folder = &folder.canonicalize()?;
+        let path = &folder.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+        let volume = device(folder)?;
         create_private(home)?;
         if device(home)? == volume {
             return move_into(home, path, path);
@@ -95,18 +100,37 @@ mod platform {
         result
     }
 
+    /// What Linux allows, less the ending of the info file. The record keeps the
+    /// original name.
+    const MAX_NAME: usize = 255 - ".trashinfo".len();
+
+    /// At most `limit` bytes of a name, without half a character at the end.
+    fn shortened(name: &OsStr, limit: usize) -> &OsStr {
+        let bytes = name.as_bytes();
+        let mut end = limit.min(bytes.len());
+        while end > 0 && end < bytes.len() && bytes[end] & 0xC0 == 0x80 {
+            end -= 1;
+        }
+        OsStr::from_bytes(&bytes[..end])
+    }
+
     /// Creates the info file, which also claims the name in the trash.
     fn reserve(info: &Path, files: &Path, name: &OsStr) -> io::Result<(PathBuf, PathBuf)> {
         let whole = Path::new(name);
         for number in 1..10_000 {
             let mut free = name.to_owned();
-            if number > 1 {
-                free = whole.file_stem().unwrap_or(name).to_owned();
-                free.push(format!(" {number}"));
-                if let Some(extension) = whole.extension() {
-                    free.push(".");
-                    free.push(extension);
+            if number > 1 || name.len() > MAX_NAME {
+                let mut end = std::ffi::OsString::new();
+                if number > 1 {
+                    end.push(format!(" {number}"));
                 }
+                if let Some(extension) = whole.extension() {
+                    end.push(".");
+                    end.push(extension);
+                }
+                let stem = whole.file_stem().unwrap_or(name);
+                free = shortened(stem, MAX_NAME.saturating_sub(end.len())).to_owned();
+                free.push(end);
             }
             let stored = files.join(&free);
             if fs::symlink_metadata(&stored).is_ok() {
@@ -268,5 +292,34 @@ mod tests {
         assert!(platform::trash_in(&path, &bin, 1000).is_err());
         let left = std::fs::read_dir(bin.join("info")).unwrap().count();
         assert_eq!(left, 2, "a failure leaves no record");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_takes_long_names_and_follows_linked_folders_but_not_linked_files() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let bin = folder.path().join("Trash");
+        let real = folder.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let name = format!("{}.png", "猫".repeat(83));
+        for _ in 0..2 {
+            std::fs::write(real.join(&name), b"picture").unwrap();
+            platform::trash_in(&real.join(&name), &bin, 1000).unwrap();
+        }
+        let kept = std::fs::read_dir(bin.join("files")).unwrap();
+        let kept: Vec<_> = kept
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(kept.len(), 2);
+        assert!(kept.iter().all(|name| name.ends_with(".png")));
+
+        let linked = folder.path().join("linked");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        std::fs::write(real.join("a.png"), b"picture").unwrap();
+        std::os::unix::fs::symlink(real.join("a.png"), real.join("b.png")).unwrap();
+        platform::trash_in(&linked.join("b.png"), &bin, 1000).unwrap();
+        assert!(real.join("a.png").exists() && !real.join("b.png").is_symlink());
+        let record = std::fs::read_to_string(bin.join("info/b.png.trashinfo")).unwrap();
+        assert!(record.contains("/real/b.png\n"), "{record}");
     }
 }

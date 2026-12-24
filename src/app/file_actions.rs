@@ -31,13 +31,36 @@ impl FileActions {
     }
 }
 
-/// Characters no file name may hold on this system.
+/// Characters no file name may hold on this system, and the one that stands
+/// for bytes that are not text.
 fn forbidden(char: char) -> bool {
-    if cfg!(windows) {
-        r#"\/:*?"<>|"#.contains(char)
-    } else {
-        char == '/'
-    }
+    char == char::REPLACEMENT_CHARACTER
+        || if cfg!(windows) {
+            r#"\/:*?"<>|"#.contains(char)
+        } else {
+            char == '/'
+        }
+}
+
+/// Whether an existing `target` is `source` itself, which a file system that
+/// ignores case finds under the new spelling too. Only the names that are
+/// really in the folder can tell; links and file identity cannot.
+fn only_changes_case(source: &Path, target: &Path) -> bool {
+    let folded = |name: &std::ffi::OsStr| name.to_string_lossy().to_lowercase();
+    let (Some(folder), Some(old), Some(new)) =
+        (source.parent(), source.file_name(), target.file_name())
+    else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return false;
+    };
+    let same: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.file_name())
+        .filter(|name| folded(name) == folded(new))
+        .collect();
+    same == [old]
 }
 
 impl Oxeye {
@@ -132,7 +155,7 @@ impl Oxeye {
         // The same file under another spelling is only a change of case.
         if target != source.path()
             && std::fs::symlink_metadata(&target).is_ok()
-            && !same_save_target(&target, source.path())
+            && !only_changes_case(source.path(), &target)
         {
             return Err(text.rename_exists(trimmed));
         }
@@ -146,6 +169,11 @@ impl Oxeye {
         let source = source.clone();
         let target = match dialog {
             Dialog::Trash => None,
+            // Also keeps names that cannot be shown as text as they are.
+            Dialog::Rename(field) if field.text() == source.display_name() => {
+                self.cancel_file_action(ctx);
+                return;
+            }
             Dialog::Rename(field) => match self.checked_name(&source, field.text()) {
                 Ok(target) => Some(target),
                 Err(problem) => {
@@ -200,7 +228,7 @@ impl Oxeye {
                 if let Some(index) = source_index(Some(&source), &self.siblings) {
                     self.siblings[index] = renamed.clone();
                 }
-                self.show_after_change(renamed, &source, ctx);
+                self.show_after_change(renamed, &source, false, ctx);
                 let message = self.text().renamed_to(&target.display().to_string());
                 self.set_feedback(FeedbackKind::Success, message, ctx);
             }
@@ -210,7 +238,7 @@ impl Oxeye {
                 self.siblings.retain(|other| *other != source);
                 let next = index.min(self.siblings.len().saturating_sub(1));
                 match self.siblings.get(next).cloned() {
-                    Some(next) => self.show_after_change(next, &source, ctx),
+                    Some(next) => self.show_after_change(next, &source, true, ctx),
                     None => self.show_nothing(ctx),
                 }
                 let message = self.text().moved_to_trash(&name);
@@ -225,10 +253,15 @@ impl Oxeye {
 
     /// Someone may have moved on while the system was busy; then only the list
     /// of files changes.
-    fn show_after_change(&mut self, next: SourceRef, changed: &SourceRef, ctx: &Ctx) {
+    fn show_after_change(&mut self, next: SourceRef, changed: &SourceRef, gone: bool, ctx: &Ctx) {
         let shown = mode_target(&self.current_file, &self.selected, &self.displayed);
         if shown.as_ref() == Some(changed) && !self.editing() {
             self.cancel_navigation();
+            if gone {
+                // Should the next file be damaged, the removed one must not
+                // stay on screen.
+                self.show_nothing(ctx);
+            }
             self.load(ctx, next, false);
         }
         self.reveal_thumbnails();
@@ -362,6 +395,56 @@ mod tests {
         remove(&mut app, folder.path(), &ctx);
         assert!(app.selected.is_none() && app.tiled.is_none() && app.siblings.is_empty());
         assert!(app.file_target().is_none());
+    }
+
+    #[test]
+    fn a_damaged_file_after_a_removal_can_be_removed_too() {
+        let (folder, mut app, ctx) = opened(&["1.png", "2.png"], 0);
+        std::fs::write(folder.path().join("2.png"), b"damaged").unwrap();
+        app.prefetch.forget_paths(&app.siblings);
+        remove(&mut app, folder.path(), &ctx);
+        assert!(app.error.is_some() && app.tiled.is_none());
+        assert_eq!(app.file_target().unwrap().display_name(), "2.png");
+    }
+
+    #[test]
+    fn other_modes_wait_for_the_system() {
+        let (_folder, mut app, ctx) = opened(&["1.png"], 0);
+        let (_sender, receiver) = mpsc::channel();
+        app.files.job = Some(Job {
+            source: app.file_target().unwrap(),
+            target: None,
+            receiver,
+        });
+        app.request_edit(false, &ctx);
+        app.toggle_collage(&ctx);
+        app.toggle_frames(&ctx);
+        assert!(app.edit_pending.is_none() && !app.editing());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn links_are_other_files_and_names_that_are_no_text_stay() {
+        use std::os::unix::ffi::OsStrExt;
+        let (folder, mut app, ctx) = opened(&["a.png"], 0);
+        let link = folder.path().join("b.png");
+        std::os::unix::fs::symlink(folder.path().join("a.png"), &link).unwrap();
+        let link = SourceRef::file(&link);
+        assert!(app.checked_name(&link, "a.png").is_err());
+        assert!(app.checked_name(&link, "B.png").is_ok());
+
+        let raw = std::ffi::OsStr::from_bytes(b"\x83\x4c.png");
+        let raw = SourceRef::file(&folder.path().join(raw));
+        app.current_file = Some(raw);
+        app.ask_for_file_action(true, &ctx);
+        app.confirm_file_action(&ctx);
+        assert!(!app.modal_open() && !app.files.running());
+        app.ask_for_file_action(true, &ctx);
+        let field = app.name_field().unwrap();
+        field.place(0, false);
+        field.replace(None, "x");
+        app.confirm_file_action(&ctx);
+        assert!(app.files.problem.is_some());
     }
 
     #[test]

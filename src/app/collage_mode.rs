@@ -31,7 +31,8 @@ enum Done {
     Loaded(usize, SourceRef, Result<RgbaImage, String>),
     Preview(RgbaImage),
     Saved(PathBuf, Result<(), String>),
-    Opened(Result<Arrangement, String>),
+    /// Also why pages of archives are missing.
+    Opened(Result<(Arrangement, Vec<String>), String>),
 }
 
 pub(super) struct Collage {
@@ -143,12 +144,7 @@ impl Oxeye {
             self.close_collage(ctx);
             return;
         }
-        if self.edit_ui.is_some()
-            || self.edit_pending.is_some()
-            || self.settings_draft.is_some()
-            || self.close_state.requested
-            || self.frames.open
-        {
+        if !self.may_arrange() {
             return;
         }
         self.cancel_navigation();
@@ -172,6 +168,15 @@ impl Oxeye {
         self.collage.stale = true;
         self.update_collage(ctx);
         ctx.request_repaint();
+    }
+
+    /// Whether a collage or the frames may take over the window.
+    pub(super) fn may_arrange(&self) -> bool {
+        !self.editing()
+            && self.edit_pending.is_none()
+            && !self.modal_open()
+            && !self.files.running()
+            && !self.close_state.requested
     }
 
     /// Hides the mode; the arrangement is still there next time.
@@ -342,7 +347,7 @@ impl Oxeye {
     }
 
     fn show_arrangement(&mut self, arrangement: Arrangement, ctx: &Ctx) {
-        if self.collage.saving || self.edit_ui.is_some() || self.frames.open {
+        if self.collage.saving || !(self.collage.open || self.may_arrange()) {
             return;
         }
         let collage = &mut self.collage;
@@ -561,7 +566,13 @@ impl Oxeye {
                     let message = self.text().could_not_add(&error);
                     self.set_feedback(FeedbackKind::Error, message, ctx);
                 }
-                Done::Opened(Ok(arrangement)) => self.show_arrangement(arrangement, ctx),
+                Done::Opened(Ok((arrangement, missing))) => {
+                    self.show_arrangement(arrangement, ctx);
+                    if let Some(missing) = missing.first() {
+                        let message = self.text().could_not_add(missing);
+                        self.set_feedback(FeedbackKind::Error, message, ctx);
+                    }
+                }
                 Done::Opened(Err(error)) => {
                     let message = self.text().collage_open_failed(&error);
                     self.set_feedback(FeedbackKind::Error, message, ctx);

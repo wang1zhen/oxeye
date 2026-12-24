@@ -23,6 +23,7 @@ use crate::{
 
 /// More than any encoder writes; keeps a broken file from looping for long.
 const MAX_ITEMS: usize = 4096;
+const MAX_EXTENTS: usize = 65_536;
 
 pub struct Avif {
     pub pixels: RgbaImage,
@@ -263,12 +264,19 @@ impl<'a> File<'a> {
         let (offset, length, base) = (nibble(12), nibble(8), nibble(4));
         let index = if version == 0 { 0 } else { nibble(0) };
         let count = body.uint(if version < 2 { 2 } else { 4 })?;
+        let mut total = 0;
         for _ in 0..count {
             let id = body.uint(if version < 2 { 2 } else { 4 })? as u32;
             let method = if version == 0 { 0 } else { body.u16()? & 15 };
             body.u16()?;
             let start = body.uint(base)?;
-            let extents = (0..body.u16()?)
+            let extents = body.u16()?;
+            // Fields may be zero bytes wide, so the file's size is no limit.
+            total += usize::from(extents);
+            if total > MAX_EXTENTS {
+                return Err("the AVIF file has too many parts".to_owned());
+            }
+            let extents = (0..extents)
                 .map(|_| {
                     body.uint(index)?;
                     let from = start.checked_add(body.uint(offset)?).ok_or(SHORT)?;
@@ -976,5 +984,26 @@ mod tests {
                 let _ = decode(&broken);
             }
         }
+    }
+
+    #[test]
+    fn locations_without_any_bytes_cannot_ask_for_all_memory() {
+        // Version 0, all fields zero bytes wide, two items of 65,535 parts.
+        let mut body = vec![0, 0, 0, 0, 0, 0, 0, 2];
+        for id in 1..=2 {
+            body.extend([0, id, 0, 0, 0xFF, 0xFF]);
+        }
+        let mut single = body.clone();
+        single[7] = 1;
+        let mut file = File {
+            bytes: &[],
+            header_data: &[],
+            primary: 0,
+            items: Vec::new(),
+            properties: Vec::new(),
+            references: Vec::new(),
+        };
+        assert!(file.read_locations(Reader(&body)).is_err());
+        assert!(file.read_locations(Reader(&single)).is_ok());
     }
 }

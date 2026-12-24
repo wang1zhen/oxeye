@@ -420,7 +420,7 @@ cargo test --locked real_input_preload -- --ignored --nocapture
 
 Status of the unreleased 1.0.0 tree (2026-12-25):
 
-- Formatting, strict Clippy, 422 tests, and the release build pass on Linux.
+- Formatting, strict Clippy, 428 tests, and the release build pass on Linux.
   Clippy also passes for Windows x64 and macOS arm64 when cross-checked.
 - CI passes on Ubuntu and Windows, including a real window and the real trash.
 - Driven with synthetic input on Xvfb, a throwaway KWin session, native Wayland,
@@ -428,6 +428,9 @@ Status of the unreleased 1.0.0 tree (2026-12-25):
   themes, 1.5x scaling, the 560 x 360 minimum window, and all three languages.
 - Not verified: using the program by hand on Windows or macOS, file drop, input
   methods in the rename field, and a physical GPU/monitor session.
+
+## Platform prerequisites
+
 - Linux: Wayland or X11, a Vulkan driver (or EGL with OpenGL ES), and a desktop
   portal for file dialogs. Building needs `build-essential`, `pkg-config`, and
   the fontconfig, xkbcommon (core/X11), Wayland, and X11/XCB (render/shape/xfixes)

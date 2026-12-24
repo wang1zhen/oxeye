@@ -241,6 +241,10 @@ impl ProgressStore {
         mode: PageOverride,
     ) -> Result<(), String> {
         let record = self.book_mut(source)?;
+        if !source.is_archive() {
+            // A file has a single choice, whatever number it was kept under.
+            record.overrides.clear();
+        }
         if mode == PageOverride::Auto {
             record.overrides.remove(&entry_index);
         } else {
