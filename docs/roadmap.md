@@ -8,19 +8,14 @@
   colour, per-cell fit/crop/rotate, export to a new file.
 - Animated GIF editing: crop, rotate, and flip every frame, then palette
   quantization where needed and frame differencing.
+- Undo and switching large images no longer stall the window, and CI opens a real
+  window on all three platforms.
 - Not tagged or released. The remaining checks need real hardware; see
   [development notes](development.md#verification).
 
 ## Next
 
 Each milestone ships on its own, and later ones may be reordered.
-
-**0.4.1 — solid on every platform**
-
-- Fix what real-hardware checks on Windows, macOS, and Linux turn up.
-- No empty window on Ubuntu 22.04 without a GPU driver: fall back to OpenGL ES.
-- Undo and switching large images no longer stall the window.
-- CI opens a real window on all three platforms and checks what was drawn.
 
 **0.5.0 — saving loses nothing by surprise**
 
@@ -127,7 +122,6 @@ Each milestone ships on its own, and later ones may be reordered.
   after rename may not guarantee persistence.
 - macOS Unicode normalization (NFC/NFD) differences can defeat path identity
   checks when the source disappeared during editing.
-- Large-image tile switching and undo replay can stall briefly.
 - Archive reading is sequential; solid RAR/7z pages may require decoding
   predecessors. No arbitrary random access within a solid block.
 - Length+mtime archive fingerprints can miss same-metadata replacements.

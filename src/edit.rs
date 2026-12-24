@@ -1,23 +1,21 @@
 //! Non-destructive crop/rotate/flip session, free of UI types.
 //!
-//! The session holds `base` (the frame with the viewer's display rotation
-//! baked in) plus an op stack; `preview` is the materialized result, so undo
-//! replays from `base` instead of keeping snapshots.
+//! Any mix of crops, turns, and flips equals one rectangle of the original in
+//! one of eight orientations. The session keeps that [`Pose`] for every step,
+//! so each preview is made in a single pass from the untouched original and
+//! undo costs the same as any other step.
 //!
-//! Memory budget, with N = one full RGBA buffer (tile textures, the viewer's
-//! original frame, and other callers' images excluded): `apply` holds `base`,
-//! the session's old preview and the new output, i.e. at most 3N. `undo` holds
-//! `base`, one replay input and one replay output, also 3N when nobody keeps
-//! the old preview; if an external holder (the UI) still keeps a distinct old
-//! preview, that adds one buffer and undo can reach 4N. These are session
-//! buffers, not a process RSS cap: encoder buffers, textures and other images
-//! add on top.
+//! Memory, with N = one full RGBA buffer: the original, the old preview until
+//! it is replaced, and the new one, so at most 3N.
 
 use std::sync::Arc;
 
 use image::RgbaImage;
 
-use crate::model::{MAX_DECODED_BYTES, MAX_SOURCE_SIDE, rotate_image};
+use crate::{
+    collage::unturn,
+    model::{MAX_DECODED_BYTES, MAX_SOURCE_SIDE},
+};
 
 /// Pixel-space crop rectangle; coordinates are in the edited image, not the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +35,7 @@ pub enum EditOp {
     FlipVertical,
 }
 
-/// Undo replays from `base`; past this, storing snapshots would be required.
+/// How many steps can be undone.
 pub const MAX_EDIT_OPS: usize = 16;
 
 /// Why a session or a single op was rejected, before any pixels are allocated.
@@ -49,40 +47,137 @@ pub enum EditError {
     TooManyOps,
 }
 
-/// Original baked frame, the op stack, and the materialized preview.
-///
-/// Internally one op peaks at about 3N (N = one full RGBA buffer): `base` +
-/// old `preview` + new output. `undo` is also 3N (base + replay input/output),
-/// or 4N when an external holder keeps a distinct old preview. Not a process
-/// RSS cap: textures, the viewer's frame and encoders add on top.
+/// Where an edited picture comes from: `rect` of the original, mirrored left to
+/// right if `mirrored`, then turned clockwise `turns` times.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pose {
+    pub rect: PixelRect,
+    pub mirrored: bool,
+    pub turns: u8,
+}
+
+impl Pose {
+    fn new((w, h): (u32, u32), turns: u8) -> Self {
+        Self {
+            rect: PixelRect { x: 0, y: 0, w, h },
+            mirrored: false,
+            turns: turns % 4,
+        }
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        match self.turns % 2 {
+            0 => (self.rect.w, self.rect.h),
+            _ => (self.rect.h, self.rect.w),
+        }
+    }
+
+    /// The pose after one more edit of what is shown now.
+    fn then(mut self, op: EditOp) -> Result<Self, EditError> {
+        match op {
+            EditOp::RotateCw => self.turns = (self.turns + 1) % 4,
+            EditOp::RotateCcw => self.turns = (self.turns + 3) % 4,
+            // Mirroring a turned picture turns its mirror image the other way.
+            EditOp::FlipHorizontal => {
+                self.mirrored = !self.mirrored;
+                self.turns = (4 - self.turns) % 4;
+            }
+            EditOp::FlipVertical => {
+                self.mirrored = !self.mirrored;
+                self.turns = (6 - self.turns) % 4;
+            }
+            EditOp::Crop(rect) => {
+                let (width, height) = self.dimensions();
+                let rect = clamp_crop(rect, width, height).ok_or(EditError::ZeroArea)?;
+                let [mut x, y, w, h] = unturn(
+                    [rect.x, rect.y, rect.w, rect.h],
+                    (self.rect.w, self.rect.h),
+                    self.turns,
+                );
+                if self.mirrored {
+                    x = self.rect.w - x - w;
+                }
+                self.rect = PixelRect {
+                    x: self.rect.x + x,
+                    y: self.rect.y + y,
+                    w,
+                    h,
+                };
+            }
+        }
+        Ok(self)
+    }
+
+    /// Copies the pixels in one pass, sharing the original when nothing changed.
+    pub fn bake(&self, original: &Arc<RgbaImage>) -> Arc<RgbaImage> {
+        if *self == Self::new(original.dimensions(), 0) {
+            return Arc::clone(original);
+        }
+        let (width, height) = self.dimensions();
+        let source = original.as_raw().as_chunks::<4>().0;
+        let stride = original.width() as isize;
+        let (w, h) = (self.rect.w as isize, self.rect.h as isize);
+        // Where output pixel (0, 0) lies in `rect`, and one step right and down.
+        let (mut corner, mut right, mut down) = match self.turns {
+            0 => ((0, 0), (1, 0), (0, 1)),
+            1 => ((0, h - 1), (0, -1), (1, 0)),
+            2 => ((w - 1, h - 1), (-1, 0), (0, -1)),
+            _ => ((w - 1, 0), (0, 1), (-1, 0)),
+        };
+        if self.mirrored {
+            corner.0 = w - 1 - corner.0;
+            right.0 = -right.0;
+            down.0 = -down.0;
+        }
+        let step = |(x, y): (isize, isize)| y * stride + x;
+        let start = step((self.rect.x as isize, self.rect.y as isize)) + step(corner);
+        let (right, down) = (step(right), step(down));
+
+        let mut output = RgbaImage::new(width, height);
+        let row_bytes = width as usize * 4;
+        // Bands keep sideways reads within the cache and split across threads.
+        const BAND: usize = 64;
+        let bands = std::sync::Mutex::new(output.chunks_mut(row_bytes * BAND).enumerate());
+        let work = || {
+            loop {
+                let Some((band, pixels)) = bands.lock().expect("no panic while locked").next()
+                else {
+                    break;
+                };
+                let first = start + (band * BAND) as isize * down;
+                for left in (0..width as usize).step_by(BAND) {
+                    for (row, line) in pixels.chunks_exact_mut(row_bytes).enumerate() {
+                        let line = line.as_chunks_mut::<4>().0;
+                        let end = (left + BAND).min(line.len());
+                        let mut at = first + row as isize * down + left as isize * right;
+                        for pixel in &mut line[left..end] {
+                            *pixel = source[at as usize];
+                            at += right;
+                        }
+                    }
+                }
+            }
+        };
+        let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
+        if u64::from(width) * u64::from(height) < 1 << 20 || threads == 1 {
+            work();
+        } else {
+            std::thread::scope(|scope| {
+                for _ in 0..threads {
+                    scope.spawn(work);
+                }
+            });
+        }
+        Arc::new(output)
+    }
+}
+
+/// The untouched frame, one pose per step, and the picture of the last one.
 pub struct EditSession {
-    base: Arc<RgbaImage>,
-    /// Quarter turns baked into `base`.
-    turns: u8,
-    ops: Vec<EditOp>,
+    original: Arc<RgbaImage>,
+    /// The first pose is the display rotation the session started with.
+    poses: Vec<Pose>,
     preview: Arc<RgbaImage>,
-}
-
-/// Everything a session does to a frame, detached so a save worker can repeat
-/// it on every frame of an animation.
-pub struct Recipe {
-    turns: u8,
-    ops: Vec<EditOp>,
-}
-
-impl Recipe {
-    pub fn bake(&self, frame: &Arc<RgbaImage>) -> Arc<RgbaImage> {
-        replay(&turned(Arc::clone(frame), self.turns), &self.ops)
-    }
-}
-
-fn turned(frame: Arc<RgbaImage>, turns: u8) -> Arc<RgbaImage> {
-    match turns % 4 {
-        0 => frame,
-        1 => Arc::new(rotate_image(&frame, true)),
-        2 => Arc::new(image::imageops::rotate180(&*frame)),
-        _ => Arc::new(rotate_image(&frame, false)),
-    }
 }
 
 impl EditSession {
@@ -115,34 +210,38 @@ impl EditSession {
             Some(bytes) if bytes <= max_bytes => {}
             _ => return Err(oversize),
         }
-        let base = turned(frame, displayed_rotation);
+        let pose = Pose::new((width, height), displayed_rotation);
         Ok(Self {
-            preview: Arc::clone(&base),
-            base,
-            turns: displayed_rotation % 4,
-            ops: Vec::new(),
+            preview: pose.bake(&frame),
+            original: frame,
+            poses: vec![pose],
         })
     }
 
-    /// Materializes the op onto `preview`; failed ops leave the session untouched.
+    /// The current pose; also what a save worker repeats on every frame of an
+    /// animation.
+    pub fn pose(&self) -> Pose {
+        *self.poses.last().expect("the first pose is never popped")
+    }
+
+    /// Applies one more edit; a rejected one leaves the session untouched.
     pub fn apply(&mut self, op: EditOp) -> Result<(), EditError> {
-        if self.ops.len() >= MAX_EDIT_OPS {
+        if self.poses.len() > MAX_EDIT_OPS {
             return Err(EditError::TooManyOps);
         }
-        let next = apply_op(&self.preview, op)?;
-        self.ops.push(op);
-        self.preview = Arc::new(next);
+        let next = self.pose().then(op)?;
+        self.poses.push(next);
+        self.preview = next.bake(&self.original);
         Ok(())
     }
 
-    /// Pops the last op and replays the rest from `base`; false on an empty stack.
+    /// Goes back one step; false when there is none.
     pub fn undo(&mut self) -> bool {
-        if self.ops.pop().is_none() {
+        if self.poses.len() < 2 {
             return false;
         }
-        // Release the old preview before replay allocates its intermediate.
-        self.preview = Arc::clone(&self.base);
-        self.preview = replay(&self.base, &self.ops);
+        self.poses.pop();
+        self.preview = self.pose().bake(&self.original);
         true
     }
 
@@ -153,37 +252,14 @@ impl EditSession {
 
     /// Shows another frame of the same animation under the same edits.
     pub fn show_frame(&mut self, frame: Arc<RgbaImage>) {
-        self.base = turned(frame, self.turns);
-        self.preview = replay(&self.base, &self.ops);
-    }
-
-    pub fn recipe(&self) -> Recipe {
-        Recipe {
-            turns: self.turns,
-            ops: self.ops.clone(),
-        }
+        self.preview = self.pose().bake(&frame);
+        self.original = frame;
     }
 
     /// Whether anything since `start` is unsaved.
     pub fn dirty(&self) -> bool {
-        !self.ops.is_empty()
+        self.poses.len() > 1
     }
-}
-
-/// Applies one op to fresh pixels; crop rectangles are clamped to the image first.
-pub fn apply_op(img: &RgbaImage, op: EditOp) -> Result<RgbaImage, EditError> {
-    Ok(match op {
-        EditOp::Crop(rect) => {
-            let Some(rect) = clamp_crop(rect, img.width(), img.height()) else {
-                return Err(EditError::ZeroArea);
-            };
-            image::imageops::crop_imm(img, rect.x, rect.y, rect.w, rect.h).to_image()
-        }
-        EditOp::RotateCw => rotate_image(img, true),
-        EditOp::RotateCcw => rotate_image(img, false),
-        EditOp::FlipHorizontal => image::imageops::flip_horizontal(img),
-        EditOp::FlipVertical => image::imageops::flip_vertical(img),
-    })
 }
 
 /// Clamps a selection to the image, returning `None` when it has no visible pixels.
@@ -264,22 +340,26 @@ fn pixel_bytes(width: u32, height: u32) -> Option<u64> {
         .checked_mul(4)
 }
 
-fn replay(base: &Arc<RgbaImage>, ops: &[EditOp]) -> Arc<RgbaImage> {
-    let Some((first, rest)) = ops.split_first() else {
-        // Reuse `base` instead of copying the whole image for an empty stack.
-        return Arc::clone(base);
-    };
-    // `apply` only records ops that succeeded, so replay cannot fail.
-    let mut img = apply_op(base, *first).expect("recorded edit op is valid");
-    for &op in rest {
-        img = apply_op(&img, op).expect("recorded edit op is valid");
-    }
-    Arc::new(img)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::rotate_image;
+
+    /// One step done the plain way, to compare poses against.
+    fn apply_op(img: &RgbaImage, op: EditOp) -> Result<RgbaImage, EditError> {
+        Ok(match op {
+            EditOp::Crop(rect) => {
+                let Some(rect) = clamp_crop(rect, img.width(), img.height()) else {
+                    return Err(EditError::ZeroArea);
+                };
+                image::imageops::crop_imm(img, rect.x, rect.y, rect.w, rect.h).to_image()
+            }
+            EditOp::RotateCw => rotate_image(img, true),
+            EditOp::RotateCcw => rotate_image(img, false),
+            EditOp::FlipHorizontal => image::imageops::flip_horizontal(img),
+            EditOp::FlipVertical => image::imageops::flip_vertical(img),
+        })
+    }
 
     fn sample() -> RgbaImage {
         RgbaImage::from_fn(4, 3, |x, y| image::Rgba([(y * 4 + x + 1) as u8, 0, 0, 255]))
@@ -991,6 +1071,47 @@ mod tests {
                     h: 0
                 }
             );
+        }
+    }
+
+    #[test]
+    fn every_mix_of_edits_matches_doing_them_one_by_one() {
+        let crop = |x, y, w, h| EditOp::Crop(PixelRect { x, y, w, h });
+        let ops = [
+            EditOp::RotateCw,
+            EditOp::RotateCcw,
+            EditOp::FlipHorizontal,
+            EditOp::FlipVertical,
+            crop(1, 2, 5, 4),
+            crop(3, 0, 90, 6),
+        ];
+        // Large enough for several bands and, in the last case, for threads.
+        for (width, height) in [(13, 9), (150, 70), (1400, 900)] {
+            let frame = Arc::new(RgbaImage::from_fn(width, height, |x, y| {
+                image::Rgba([x as u8, y as u8, (x / 256) as u8, (y / 256) as u8])
+            }));
+            for turns in 0..4 {
+                let mut plain = (0..turns).fold(RgbaImage::clone(&frame), |image, _| {
+                    rotate_image(&image, true)
+                });
+                let mut session = EditSession::start(Arc::clone(&frame), turns).unwrap();
+                assert_eq!(**session.preview(), plain);
+                let mut history = vec![plain.clone()];
+                for step in 0..12 {
+                    let op = ops[(step * 5 + usize::from(turns) + step / 3) % ops.len()];
+                    if session.apply(op).is_err() {
+                        continue;
+                    }
+                    plain = apply_op(&plain, op).unwrap();
+                    assert!(**session.preview() == plain, "{width}x{height} {op:?}");
+                    history.push(plain.clone());
+                }
+                while session.undo() {
+                    history.pop();
+                    assert!(**session.preview() == *history.last().unwrap());
+                }
+                assert_eq!(history.len(), 1);
+            }
         }
     }
 }

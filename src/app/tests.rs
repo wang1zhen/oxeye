@@ -2507,8 +2507,8 @@ fn book_rotation_prepares_both_pages_and_preserves_source_pixels() {
     assert_eq!(image.tiled.dimensions, (3, 2));
     assert_eq!(image.others[0].tiled.dimensions, (2, 4));
     assert_eq!(image.dimensions, (29, 4));
-    assert_eq!(image.tiled.tiles[0].pixels[..4], [255, 1, 2, 255]);
-    assert_eq!(image.others[0].tiled.tiles[0].pixels[..4], [3, 200, 4, 128]);
+    assert_eq!(image.tiled.tiles[0].bgra[..4], [2, 1, 255, 255]);
+    assert_eq!(image.others[0].tiled.tiles[0].bgra[..4], [4, 200, 3, 128]);
     assert_eq!(first.frames[0].pixels.dimensions(), (2, 3));
     assert_eq!(second.frames[0].pixels.dimensions(), (4, 2));
 }
@@ -2717,7 +2717,7 @@ fn animation_job_prepares_only_changed_pages_and_frame_indices() {
     assert_eq!(update.pages[0].page, 0);
     assert_eq!(update.pages[0].frame, 2);
     assert_eq!(update.pages[0].tiled.dimensions, (2, 1));
-    assert_eq!(update.pages[0].tiled.tiles[0].pixels[..4], [2, 0, 0, 255]);
+    assert_eq!(update.pages[0].tiled.tiles[0].bgra[..4], [0, 0, 2, 255]);
 }
 
 #[test]

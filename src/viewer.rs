@@ -71,10 +71,11 @@ pub fn tile_layout_capped(width: u32, height: u32, cap: u32) -> Vec<TileGeometry
     tiles
 }
 
-/// One prepared tile: its source geometry and the RGBA sample crop.
+/// One prepared tile: its source geometry and the sample crop, already in the
+/// BGRA order the renderer uploads so that nothing is converted while drawing.
 pub struct Tile {
     pub geometry: TileGeometry,
-    pub pixels: Vec<u8>,
+    pub bgra: Vec<u8>,
 }
 
 pub struct TiledFrame {
@@ -82,7 +83,7 @@ pub struct TiledFrame {
     pub tiles: Vec<Tile>,
 }
 
-/// Cuts `pixels` into RGBA tiles no wider than `cap`.
+/// Cuts `pixels` into tiles no wider than `cap`.
 pub fn prepare_tiles(
     pixels: &RgbaImage,
     cap: u32,
@@ -95,11 +96,21 @@ pub fn prepare_tiles(
             return Err("Image preparation cancelled.".into());
         }
         let sample = geometry.sample;
-        let pixels =
-            image::imageops::crop_imm(pixels, sample.x, sample.y, sample.width, sample.height)
-                .to_image()
-                .into_raw();
-        tiles.push(Tile { geometry, pixels });
+        let mut tile = Vec::with_capacity(sample.width as usize * sample.height as usize * 4);
+        for y in sample.y..sample.y + sample.height {
+            let start = (y as usize * pixels.width() as usize + sample.x as usize) * 4;
+            let row = &pixels.as_raw()[start..start + sample.width as usize * 4];
+            tile.extend(
+                row.as_chunks()
+                    .0
+                    .iter()
+                    .flat_map(|&[r, g, b, a]| [b, g, r, a]),
+            );
+        }
+        tiles.push(Tile {
+            geometry,
+            bgra: tile,
+        });
     }
     if cancelled.load(Ordering::Relaxed) {
         return Err("Image preparation cancelled.".into());
@@ -646,10 +657,10 @@ mod tests {
                         x,
                         y,
                         image::Rgba([
-                            tile.pixels[offset],
-                            tile.pixels[offset + 1],
-                            tile.pixels[offset + 2],
-                            tile.pixels[offset + 3],
+                            tile.bgra[offset + 2],
+                            tile.bgra[offset + 1],
+                            tile.bgra[offset],
+                            tile.bgra[offset + 3],
                         ]),
                     );
                 }
@@ -721,7 +732,7 @@ mod tests {
     fn tile_preparation_honors_cancellation_and_cap() {
         assert!(prepare_tiles(&RgbaImage::new(10, 10), 64, &AtomicBool::new(true)).is_err());
         let frame = prepare_tiles(&RgbaImage::new(300, 10), 64, &AtomicBool::new(false)).unwrap();
-        assert!(frame.tiles.iter().all(|tile| tile.pixels.len()
+        assert!(frame.tiles.iter().all(|tile| tile.bgra.len()
             == (tile.geometry.sample.width * tile.geometry.sample.height * 4) as usize));
         assert!(
             frame

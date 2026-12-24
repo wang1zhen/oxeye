@@ -773,7 +773,7 @@ fn save_risks(
 fn save_animation(
     path: &Path,
     media: &model::LoadedMedia,
-    recipe: &edit::Recipe,
+    pose: edit::Pose,
 ) -> Result<(), export::ExportError> {
     let sources: Vec<_> = media
         .frames
@@ -783,10 +783,7 @@ fn save_animation(
     export::atomic_write_with(path, |file| {
         gif_export::encode(file, sources.len(), media.loop_mode, &sources, |index| {
             let frame = &media.frames[index];
-            Ok((
-                Arc::unwrap_or_clone(recipe.bake(&frame.pixels)),
-                frame.delay,
-            ))
+            Ok((Arc::unwrap_or_clone(pose.bake(&frame.pixels)), frame.delay))
         })
     })
 }
@@ -3588,13 +3585,13 @@ impl Oxeye {
         let quality = edit.quality;
         let animation = (format == export::ExportFormat::Gif
             && edit.original_media.frames.len() > 1)
-            .then(|| (Arc::clone(&edit.original_media), edit.session.recipe()));
+            .then(|| (Arc::clone(&edit.original_media), edit.session.pose()));
         let (sender, receiver) = mpsc::channel();
         let repaint = ctx.clone();
         let target = path.clone();
         std::thread::spawn(move || {
             let result = match animation {
-                Some((media, recipe)) => save_animation(&target, &media, &recipe),
+                Some((media, pose)) => save_animation(&target, &media, pose),
                 None => export::atomic_write(&target, &pixels, format, quality),
             }
             .map_err(|error| error.to_string());

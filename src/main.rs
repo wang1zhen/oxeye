@@ -49,7 +49,31 @@ impl log::Log for Stderr {
     fn flush(&self) {}
 }
 
+/// On X11, GPUI draws nothing through the software Vulkan driver of older Mesa
+/// versions, such as the one in Ubuntu 22.04. Without a GPU, hide Vulkan so that
+/// it takes OpenGL ES, which works everywhere. A choice the user made stays.
+#[cfg(target_os = "linux")]
+fn avoid_software_vulkan() {
+    let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    let gpu = std::path::Path::new("/dev/nvidiactl").exists()
+        || std::fs::read_dir("/dev/dri").is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().starts_with("renderD"))
+        });
+    if gpu || set("WAYLAND_DISPLAY") || set("VK_DRIVER_FILES") || set("VK_ICD_FILENAMES") {
+        return;
+    }
+    // Loaders before 1.3.207 only know the second name.
+    for name in ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"] {
+        // SAFETY: nothing has started a thread yet.
+        unsafe { std::env::set_var(name, "/nonexistent") };
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    avoid_software_vulkan();
     let level = std::env::var("OXEYE_LOG").ok();
     let level = level.and_then(|level| level.parse().ok());
     log::set_max_level(level.unwrap_or(log::LevelFilter::Warn));

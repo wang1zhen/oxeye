@@ -276,7 +276,7 @@ pub fn render<P: std::ops::Deref<Target = RgbaImage>>(
 }
 
 /// Maps a rectangle of the turned picture back onto the original.
-fn unturn([x, y, w, h]: [u32; 4], (width, height): (u32, u32), turns: u8) -> [u32; 4] {
+pub fn unturn([x, y, w, h]: [u32; 4], (width, height): (u32, u32), turns: u8) -> [u32; 4] {
     match turns % 4 {
         0 => [x, y, w, h],
         1 => [y, height - x - w, h, w],

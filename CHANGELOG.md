@@ -16,6 +16,8 @@
 - Dragging right after entering crop draws a new selection.
 - `Ctrl`/`Cmd`+`Q` also closes the window. Large folders and archives open
   without freezing the window.
+- Undo and showing large images are several times faster.
+- What the graphics stack reports now goes to stderr (`OXEYE_LOG=info` for more).
 - Oxeye is now licensed under the WTFPL instead of MIT.
 
 ### Requirements

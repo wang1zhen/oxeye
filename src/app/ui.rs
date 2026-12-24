@@ -156,7 +156,7 @@ impl TileTextures {
             let sample = tile.geometry.sample;
             (
                 Arc::clone(frame),
-                render_image(sample.width, sample.height, &tile.pixels),
+                bgra_image(sample.width, sample.height, tile.bgra.clone()),
             )
         });
         Arc::clone(image)
@@ -178,6 +178,10 @@ fn render_image(width: u32, height: u32, rgba: &[u8]) -> Arc<RenderImage> {
     for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
+    bgra_image(width, height, bytes)
+}
+
+fn bgra_image(width: u32, height: u32, bytes: Vec<u8>) -> Arc<RenderImage> {
     let pixels = RgbaImage::from_raw(width, height, bytes).expect("four bytes per pixel");
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
 }

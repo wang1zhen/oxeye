@@ -53,7 +53,7 @@ jobs:
             build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libfontconfig-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
             libxcb-shape0-dev libxcb-xfixes0-dev \
-            libvulkan1 libegl1 libgl1-mesa-dri fonts-dejavu-core imagemagick x11-apps \
+            libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri fonts-dejavu-core python3-pip \
             desktop-file-utils squashfs-tools file curl xvfb xauth dbus-x11
       - name: Install Rust 1.98.1
         run: rustup toolchain install 1.98.1 --profile minimal
@@ -83,11 +83,10 @@ jobs:
           test -f "$RUNNER_TEMP/oxeye-extract/squashfs-root/usr/share/doc/oxeye/THIRD_PARTY_NOTICES.md"
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
-          # GPUI draws nothing on the software Vulkan driver of Ubuntu 22.04,
-          # so the smoke test uses OpenGL ES.
-          export VK_DRIVER_FILES=/nonexistent VK_ICD_FILENAMES=/nonexistent
+          python3 -m pip install --quiet pillow
           dbus-run-session -- xvfb-run -a -s "-screen 0 1200x800x24" \
-            bash packaging/linux/smoke.sh "$image" --appimage-extract-and-run \
+            python3 packaging/smoke.py dist/appimage-smoke.png \
+            "$image" --appimage-extract-and-run \
             2>&1 | tee dist/appimage-smoke.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -100,7 +99,7 @@ jobs:
         if: always()
         with:
           name: linux-smoke-logs
-          path: dist/*-smoke.log
+          path: dist/*-smoke.*
           if-no-files-found: ignore
 
   macos:

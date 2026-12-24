@@ -48,8 +48,8 @@ Zed pins at that commit.
 - `model.rs` — bounded image reads, static decode, GIF preflight/composition,
   EXIF orientation, format detection, source limits.
 - `edit.rs` — edit session: base/preview, bounded op stack, crop/rotate/flip
-  pixels, aspect fitting, memory-budget validation, and the `Recipe` that
-  repeats the same edits on every GIF frame.
+  pixels, aspect fitting, memory-budget validation, and the `Pose`
+  that all edits reduce to.
 - `export.rs` — writable-format detection, encoding, atomic overwrite,
   permission inheritance.
 - `source.rs` — virtual `SourceRef` files/archive entries, ZIP/RAR/7z catalogs,
@@ -214,12 +214,11 @@ separate single-file component.
   turns), and `rotation` is zeroed so crop math always works in displayed
   orientation. Exiting restores the original media, tiled frame, and full
   rotation; the baked base is never treated as the on-disk original.
-- The session keeps `base`, a bounded operation stack (16 ops), and a
-  materialized `preview`. `apply` materializes the new op; `undo` pops and
-  replays the prefix from `base`. Memory uses N = one full RGBA buffer: `apply`
-  holds `base` + old preview + output (3N); `undo` holds base + replay input +
-  output (3N), or 4N if an external holder keeps the old preview. These are
-  session buffers, not a process RSS cap.
+- Any mix of crops, turns, and flips equals one rectangle of the original in one
+  of eight orientations. The session stores that `Pose` for each of up to 16
+  steps and makes every preview in one multi-threaded pass from the untouched
+  original, so undo costs the same as any other step (about 20 ms for 64
+  megapixels). It holds at most three full RGBA buffers.
 - Previews are wrapped as a single-frame `LoadedMedia` and committed through the
   existing `prepare_frame` → candidate → `commit_candidate` pipeline, so
   textures, dimensions, fit/pan, fullscreen, and normal viewing paths behave like
@@ -231,9 +230,8 @@ separate single-file component.
   written back into the archive. Overwrite is same-directory temp file +
   `sync_all` + inherited permissions + atomic persist; cancel or failure leaves
   the original bytes unchanged.
-- An animated GIF is edited on one frame and saved whole. The session records a
-  `Recipe` (entry rotation + operations); saving repeats it on every composited
-  frame, one at a time, and keeps delays and the loop count. `gif_export.rs`
+- An animated GIF is edited on one frame and saved whole. Saving repeats the
+  session's `Pose` on every composited frame, one at a time, and keeps delays and the loop count. `gif_export.rs`
   then stores only the rectangle that changed since the previous frame, with
   unchanged pixels transparent. All frames share one exact palette when the
   animation has at most 255 colours; otherwise each frame gets its own, exact
@@ -260,8 +258,7 @@ separate single-file component.
   the intended orientation. A layout-correction reload carries the turns of the
   just-prepared frame; ordinary navigation still loads at 0.
 - Known limits: the atomic write does not fsync the parent directory; macOS
-  NFC/NFD normalization is outside path identity checks; large-image tile
-  switching and undo replay can stall.
+  NFC/NFD normalization is outside path identity checks.
 
 ## Collage
 
@@ -380,7 +377,7 @@ cargo test --locked real_input_preload -- --ignored --nocapture
 
 Status of the unreleased 0.4.0 tree (2026-12-24, Linux, Rust 1.99):
 
-- Formatting, strict Clippy, and the release build pass; 387 tests pass and the
+- Formatting, strict Clippy, and the release build pass; 388 tests pass and the
   2 real-input tests are ignored.
 - Strict Clippy, tests included, also passes for Windows x64, macOS arm64, and
   macOS x64 when cross-checked from Linux. That proves the code type-checks
@@ -396,10 +393,9 @@ Status of the unreleased 0.4.0 tree (2026-12-24, Linux, Rust 1.99):
 - `packaging/linux/package.sh` ran in a clean Ubuntu 22.04 container: the deb
   (9.5 MB) and AppImage (14 MB) need glibc 2.35, and the deb installs, draws a
   picture, and uninstalls. On 24.04 it draws with both Vulkan and OpenGL ES.
-- Not verified: running on Windows or macOS, building their installers, file
-  drop, a physical GPU/monitor session, and the CI and release workflows
-  themselves, which have not run since the switch to GPUI.
-## Platform prerequisites
+- The release workflow built and checked all four installers (run 51603886510).
+- Not verified: using the program by hand on Windows or macOS, file drop, and a
+  physical GPU/monitor session.
 
 - Linux: Wayland or X11, a Vulkan driver (or EGL with OpenGL ES), and a desktop
   portal for file dialogs. Building needs `build-essential`, `pkg-config`, and
@@ -457,7 +453,7 @@ The version appears in `Cargo.toml`, the three packaging scripts, `Info.plist`,
 
 `.github/workflows/release.yml` builds on Ubuntu 22.04, macOS, and Windows with
 pinned Rust/tools/Actions. It checks deb metadata/install/remove and bundled
-notices, AppImage extract-and-run under Xvfb without FUSE (`packaging/linux/smoke.sh`
+notices, AppImage extract-and-run under Xvfb without FUSE (`packaging/smoke.py`
 checks the drawn pixels) plus notices, DMG
 integrity/mount/universal architectures/ad-hoc signature plus notices, and MSI
 silent install/uninstall/Start Menu/executable DLL imports plus notices.
@@ -478,7 +474,9 @@ maintainer run `gh release edit v<version> --draft=false`.
 ## CI
 
 - `.github/workflows/ci.yml` runs format, check, tests, strict Clippy, and a
-  release build on Ubuntu, macOS, and Windows.
+  release build on Ubuntu, macOS, and Windows. Then `packaging/smoke.py` opens a
+  picture in a real window, checks that it is on the screen, and keeps the
+  screenshot as an artifact.
 - The workflow uses `macos-15` because its Xcode still includes the Metal
   compiler GPUI's build needs.
 
@@ -493,7 +491,6 @@ maintainer run `gh release edit v<version> --draft=false`.
   after rename may not guarantee persistence.
 - macOS Unicode normalization (NFC/NFD) differences can defeat path identity
   checks when the source disappeared during editing.
-- Large-image tile switching and undo replay can stall briefly.
 - No OS-level decode priority and no interruptible single static decode.
 - File identity is length + modification time; same-metadata replacements and
   metadata-identical symlink retargets can be missed.
@@ -504,9 +501,9 @@ maintainer run `gh release edit v<version> --draft=false`.
 - Archive fingerprints are length + modification time; same-metadata
   replacements can be missed. Encrypted and nested archives are unsupported.
 - Renderer upload errors cannot be recovered by retry.
-- On Ubuntu 22.04 without a GPU driver, X11 windows stay empty: GPUI and the
-  software Vulkan driver of Mesa 23.2 do not work together. Start Oxeye with
-  `VK_DRIVER_FILES=/nonexistent` to use OpenGL ES, or use a newer Mesa.
+- GPUI shows an empty X11 window with the software Vulkan driver of Mesa 23.2
+  (Ubuntu 22.04). Without a GPU, Oxeye therefore uses OpenGL ES on X11; set
+  `VK_DRIVER_FILES` yourself to override that.
 - Clipboard backend success cannot be detected; a failed copy is not
   distinguishable from a successful one at the UI level.
 - Raw technical diagnostics, file names, paths, and format/key names remain
