@@ -19,6 +19,7 @@ use gpui::{
 use super::*;
 use crate::{
     collage::{BACKGROUNDS, SHAPES, SIZES, TEMPLATES},
+    model::LoopMode,
     text_field::Move,
     thumb_ui::STRIP_HEIGHT,
 };
@@ -188,12 +189,76 @@ fn bgra_image(width: u32, height: u32, bytes: Vec<u8>) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
 }
 
+/// One picture of a strip, `left` points from its start.
+fn strip_cell(
+    palette: Palette,
+    left: f32,
+    active: bool,
+    picture: Option<Arc<RenderImage>>,
+    caption: String,
+) -> Div {
+    div()
+        .absolute()
+        .left(px(left + 1.))
+        .top(px(4.))
+        .w(px(CELL_WIDTH - 2.))
+        .h(px(STRIP_HEIGHT - 9.))
+        .p(px(4.))
+        .rounded(px(6.))
+        .border(px(if active { 2. } else { 1. }))
+        .border_color(if active {
+            palette.accent
+        } else {
+            palette.border
+        })
+        .bg(if active {
+            palette.accent_bg
+        } else {
+            palette.canvas
+        })
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .map(|cell| match picture {
+                    Some(image) => {
+                        cell.child(img(image).size_full().object_fit(ObjectFit::Contain))
+                    }
+                    None => cell.child(label("…", 16., palette.muted)),
+                }),
+        )
+        .child(
+            label(
+                caption,
+                10.,
+                if active {
+                    palette.accent
+                } else {
+                    palette.muted
+                },
+            )
+            .w_full()
+            .text_center()
+            .truncate(),
+        )
+}
+
 struct Shell {
     app: Oxeye,
     ctx: Ctx,
     focus: FocusHandle,
     tiles: TileTextures,
     thumbs: HashMap<SourceRef, (Arc<RgbaImage>, Arc<RenderImage>)>,
+    /// The same for the row of frames, by the address of the kept pixels.
+    shots: HashMap<usize, (Arc<RgbaImage>, Arc<RenderImage>)>,
+    /// Where that row was laid out last.
+    frame_row: Rect,
     /// Kept open: X11 and Wayland serve a copy from the process that made it.
     clipboard: Option<arboard::Clipboard>,
     dialog_open: bool,
@@ -456,6 +521,8 @@ impl Shell {
             focus,
             tiles: TileTextures::default(),
             thumbs: HashMap::new(),
+            shots: HashMap::new(),
+            frame_row: Rect::NOTHING,
             clipboard: None,
             dialog_open: false,
             name_line: None,
@@ -514,7 +581,7 @@ impl Shell {
         let answer = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: purpose == PickPurpose::Frame,
             prompt: Some(self.app.text().open_picker_title.into()),
         });
         cx.spawn_in(window, async move |shell, cx| {
@@ -523,9 +590,7 @@ impl Shell {
                 shell.dialog_open = false;
                 match answer {
                     Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            shell.app.picked_open(purpose, path, &shell.ctx);
-                        }
+                        shell.app.picked_open(purpose, paths, &shell.ctx);
                     }
                     Ok(Err(error)) => shell.fail(shell.app.text().dialog_failed_prefix, error),
                     _ => {}
@@ -656,8 +721,14 @@ impl Shell {
             .child(
                 button("collage-mode", text.collage, text.collage_tooltip)
                     .active(app.collage.open)
-                    .enabled(app.edit_ui.is_none())
+                    .enabled(app.edit_ui.is_none() && !app.frames.open)
                     .on(palette, cx, |app, ctx| app.toggle_collage(ctx)),
+            )
+            .child(
+                button("frames-mode", "GIF", text.frames_tooltip)
+                    .active(app.frames.open)
+                    .enabled(app.edit_ui.is_none() && !app.collage.open)
+                    .on(palette, cx, |app, ctx| app.toggle_frames(ctx)),
             )
             .child(
                 button("open", text.open, text.open_tooltip)
@@ -790,7 +861,7 @@ impl Shell {
         let busy = !app.navigation.is_idle();
         let previous = footer_navigation_enabled(editing, busy || app.neighbor(false).is_some());
         let next = footer_navigation_enabled(editing, busy || app.neighbor(true).is_some());
-        let has_image = app.tiled.is_some() && !app.collage.open;
+        let has_image = app.tiled.is_some() && !app.arranging();
         let can_rotate = has_image && !app.loading_file;
         let playing = app.playing();
         let stats = app.cache_stats;
@@ -808,8 +879,8 @@ impl Shell {
         };
         bar(palette)
             .border_t_1()
-            // None of these act on a collage.
-            .children((!app.collage.open).then(|| {
+            // None of these act on a collage or on frames.
+            .children((!app.arranging()).then(|| {
                 row()
                     .child(
                         button("previous", text.prev, text.prev_tooltip)
@@ -1274,7 +1345,12 @@ impl Shell {
             .child(
                 button("collage-save", text.save_as, text.collage_save_tooltip)
                     .enabled(ready)
-                    .on(palette, cx, |app, ctx| app.save_collage(ctx)),
+                    .on(palette, cx, |app, ctx| app.save_collage(false, ctx)),
+            )
+            .child(
+                button("collage-keep", text.collage_keep, text.collage_keep_tooltip)
+                    .enabled(ready)
+                    .on(palette, cx, |app, ctx| app.save_collage(true, ctx)),
             )
             .child(
                 button("collage-exit", text.edit_exit, text.collage_exit_tooltip)
@@ -1296,10 +1372,234 @@ impl Shell {
         )
     }
 
+    fn frames_toolbar(&self, palette: Palette, cx: &Context<Self>) -> Option<AnyElement> {
+        let app = &self.app;
+        let frames = &app.frames;
+        if !frames.open {
+            return None;
+        }
+        let text = app.text();
+        let idle = !frames.saving && !frames.is_loading();
+        let ready = idle && !frames.shots.is_empty();
+        let selection = frames.selection();
+        let delay = frames
+            .shots
+            .get(frames.active)
+            .map_or(0., |shot| shot.delay.as_secs_f32());
+        let (width, height) = frames.canvas();
+        let play = if frames.is_playing() {
+            text.pause
+        } else {
+            text.play
+        };
+        let looping = match frames.loop_mode {
+            LoopMode::Infinite => text.frames_forever.to_owned(),
+            LoopMode::Once => text.frames_once.to_owned(),
+            LoopMode::Finite(times) => format!("{}×", u32::from(times) + 1),
+        };
+        let act = |id, name: SharedString, hint, enabled, run: fn(&mut Oxeye, &Ctx)| {
+            button(id, name, hint).enabled(enabled).on(palette, cx, run)
+        };
+        let first = row()
+            .child(
+                button("frames-play", play, text.frames_play_tooltip)
+                    .enabled(ready && frames.shots.len() > 1)
+                    .active(frames.is_playing())
+                    .on(palette, cx, |app, ctx| app.toggle_frame_playback(ctx)),
+            )
+            .child(separator(palette))
+            .child(act(
+                "frames-delete",
+                text.frames_delete.into(),
+                text.frames_delete_tooltip,
+                ready,
+                Oxeye::delete_frames,
+            ))
+            .child(act(
+                "frames-earlier",
+                text.frames_earlier.into(),
+                text.frames_move_tooltip,
+                ready && selection.start > 0,
+                |app, ctx| app.move_frames(false, ctx),
+            ))
+            .child(act(
+                "frames-later",
+                text.frames_later.into(),
+                text.frames_move_tooltip,
+                ready && selection.end < frames.shots.len(),
+                |app, ctx| app.move_frames(true, ctx),
+            ))
+            .child(act(
+                "frames-all",
+                text.frames_all.into(),
+                text.frames_all_tooltip,
+                ready,
+                Oxeye::select_all_frames,
+            ))
+            .child(separator(palette))
+            .child(label(text.frames_delay, 11., palette.muted))
+            .child(act(
+                "delay-less",
+                "-".into(),
+                text.frames_delay_tooltip,
+                ready,
+                |app, ctx| app.step_frame_delay(false, ctx),
+            ))
+            .child(label(format!("{delay:.2} s"), 12., palette.text))
+            .child(act(
+                "delay-more",
+                "+".into(),
+                text.frames_delay_tooltip,
+                ready,
+                |app, ctx| app.step_frame_delay(true, ctx),
+            ));
+        let second = row()
+            .child(act(
+                "frames-add",
+                text.frames_add.into(),
+                text.frames_add_tooltip,
+                idle,
+                Oxeye::pick_frame,
+            ))
+            .child(act(
+                "frames-rest",
+                text.frames_rest.into(),
+                text.frames_rest_tooltip,
+                idle && !app.siblings.is_empty(),
+                Oxeye::add_following_frames,
+            ))
+            .child(separator(palette))
+            .child(act(
+                "frames-size",
+                format!("{width} × {height}").into(),
+                text.frames_size_tooltip,
+                ready,
+                Oxeye::step_frame_size,
+            ))
+            .child(act(
+                "frames-loop",
+                looping.into(),
+                text.frames_loop_tooltip,
+                ready,
+                Oxeye::toggle_frame_loop,
+            ))
+            .child(separator(palette))
+            .child(act(
+                "frames-undo",
+                text.undo.into(),
+                text.undo_tooltip,
+                idle && frames.can_undo(),
+                Oxeye::undo_frames,
+            ))
+            .child(act(
+                "frames-save",
+                text.save_as.into(),
+                text.frames_save_tooltip,
+                ready,
+                Oxeye::save_frames,
+            ))
+            .child(act(
+                "frames-exit",
+                text.edit_exit.into(),
+                text.frames_exit_tooltip,
+                !frames.saving,
+                Oxeye::close_frames,
+            ));
+        Some(
+            bar(palette)
+                .border_b_1()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(first)
+                .child(second)
+                .when(!self.short, |bar| {
+                    bar.child(label(text.frames_hint, 11., palette.muted))
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// The frames of the GIF being arranged, side by side.
+    fn frame_row(&mut self, palette: Palette, cx: &Context<Self>) -> Option<AnyElement> {
+        let frames = &self.app.frames;
+        if !frames.open || frames.shots.is_empty() {
+            return None;
+        }
+        let entity = cx.entity();
+        let selection = frames.selection();
+        let width = self.frame_row.width().max(0.);
+        let mut strip = div()
+            .id("frame-row")
+            .relative()
+            .flex_none()
+            .h(px(STRIP_HEIGHT))
+            .w_full()
+            .overflow_hidden()
+            .bg(palette.surface)
+            .border_t_1()
+            .border_color(palette.border)
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|shell, event: &MouseDownEvent, _, _| {
+                    let x = f32::from(event.position.x) - shell.frame_row.min.x;
+                    shell.app.press_frame(x, event.modifiers.shift, &shell.ctx);
+                }),
+            )
+            .on_scroll(cx.listener(|shell, event: &ScrollEvent, _, _| {
+                let delta = event.delta.pixel_delta(px(WHEEL_LINE));
+                shell
+                    .app
+                    .scroll_frames(f32::from(delta.x + delta.y), &shell.ctx);
+            }))
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        entity.update(cx, |shell, _| {
+                            let row = to_rect(bounds);
+                            if shell.frame_row != row {
+                                shell.frame_row = row;
+                                shell.app.set_frame_row_width(row.width());
+                                shell.ctx.request_repaint();
+                            }
+                        })
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
+        for index in visible_range(frames.shots.len(), frames.offset, width) {
+            let shot = &frames.shots[index];
+            let key = Arc::as_ptr(&shot.thumb) as usize;
+            let (_, image) = self.shots.entry(key).or_insert_with(|| {
+                let thumb = &shot.thumb;
+                let image = render_image(thumb.width(), thumb.height(), thumb);
+                (Arc::clone(thumb), image)
+            });
+            let active = if frames.is_playing() {
+                index == frames.shown()
+            } else {
+                selection.contains(&index)
+            };
+            let left = index as f32 * CELL_WIDTH - frames.offset;
+            let caption = format!("{} · {:.2} s", index + 1, shot.delay.as_secs_f32());
+            strip = strip.child(strip_cell(
+                palette,
+                left,
+                active,
+                Some(Arc::clone(image)),
+                caption,
+            ));
+        }
+        Some(strip.into_any_element())
+    }
+
     fn strip_shown(&self) -> bool {
         self.app.settings.thumbnails_visible
             && self.app.edit_ui.is_none()
-            && !(self.short && self.app.collage.open)
+            && !(self.short && self.app.arranging())
     }
 
     /// Brings thumbnail requests and their textures in line with the strip.
@@ -1310,6 +1610,12 @@ impl Shell {
         }
         self.app.sync_thumbnails(&self.ctx);
         let thumbs = &self.app.thumb_textures;
+        let shots = &self.app.frames.shots;
+        let gone = self.shots.extract_if(|_, (pixels, _)| {
+            // The row holds one reference itself; undo steps may hold more.
+            !self.app.frames.open || !shots.iter().any(|shot| Arc::ptr_eq(&shot.thumb, pixels))
+        });
+        let gone: Vec<_> = gone.map(|(_, (_, image))| image).collect();
         let stale: Vec<_> = self
             .thumbs
             .extract_if(|path, (pixels, _)| {
@@ -1319,7 +1625,7 @@ impl Shell {
             })
             .map(|(_, (_, image))| image)
             .collect();
-        for image in stale {
+        for image in stale.into_iter().chain(gone) {
             cx.drop_image(image, Some(window));
         }
     }
@@ -1332,10 +1638,13 @@ impl Shell {
         let mut selected = if app.collage.open {
             let cells = app.collage.cells.iter().take(app.collage.count());
             cells.filter_map(|cell| cell.source.clone()).collect()
+        } else if app.frames.open {
+            let shown = app.frames.shots.get(app.frames.shown());
+            shown.map(|shot| shot.source.clone()).into_iter().collect()
         } else {
             app.displayed_paths()
         };
-        if selected.is_empty() && !app.collage.open {
+        if selected.is_empty() && !app.arranging() {
             selected.extend(app.selected.clone());
         }
         let height = STRIP_HEIGHT;
@@ -1394,57 +1703,14 @@ impl Shell {
                 });
                 Arc::clone(image)
             });
-            strip = strip.child(
-                div()
-                    .absolute()
-                    .left(px(index as f32 * CELL_WIDTH - app.thumb_offset + 1.))
-                    .top(px(4.))
-                    .w(px(CELL_WIDTH - 2.))
-                    .h(px(height - 9.))
-                    .p(px(4.))
-                    .rounded(px(6.))
-                    .border(px(if active { 2. } else { 1. }))
-                    .border_color(if active {
-                        palette.accent
-                    } else {
-                        palette.border
-                    })
-                    .bg(if active {
-                        palette.accent_bg
-                    } else {
-                        palette.canvas
-                    })
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .map(|cell| match picture {
-                                Some(image) => cell
-                                    .child(img(image).size_full().object_fit(ObjectFit::Contain)),
-                                None => cell.child(label("…", 16., palette.muted)),
-                            }),
-                    )
-                    .child(
-                        label(
-                            path.display_name(),
-                            10.,
-                            if active {
-                                palette.accent
-                            } else {
-                                palette.muted
-                            },
-                        )
-                        .w_full()
-                        .text_center()
-                        .truncate(),
-                    ),
-            );
+            let left = index as f32 * CELL_WIDTH - app.thumb_offset;
+            strip = strip.child(strip_cell(
+                palette,
+                left,
+                active,
+                picture,
+                path.display_name(),
+            ));
         }
         Some(strip.into_any_element())
     }
@@ -1504,7 +1770,7 @@ impl Shell {
     fn canvas_overlay(&self, palette: Palette) -> Option<AnyElement> {
         let app = &self.app;
         let text = app.text();
-        if app.collage.open {
+        if app.arranging() {
             return None;
         }
         if app.tiled.is_none() && app.candidate.is_none() {
@@ -1566,6 +1832,10 @@ impl Shell {
         let dpi = self.ctx.pixels_per_point();
         if self.app.collage.open {
             self.paint_collage(viewport, palette, dpi, window);
+            return;
+        }
+        if self.app.frames.open {
+            self.paint_frame(viewport, palette, dpi, window);
             return;
         }
         let app = &self.app;
@@ -1659,6 +1929,20 @@ impl Shell {
                 );
             });
         }
+    }
+
+    fn paint_frame(&mut self, viewport: Rect, palette: Palette, dpi: f32, window: &mut Window) {
+        let Some((view, _)) = self.app.frames_view() else {
+            return;
+        };
+        if let Some(tiles) = self.app.frame_tiles() {
+            let (width, height) = (tiles.dimensions.0 as f32, tiles.dimensions.1 as f32);
+            let scale = (view.width() / width).min(view.height() / height);
+            self.paint_tiles(&tiles, viewport, scale, [0., 0.], dpi, window);
+        }
+        // Shows what the GIF will cover when a picture does not fill it.
+        let edge = outline(to_pixels(view), palette.border, gpui::BorderStyle::Solid);
+        window.paint_quad(edge);
     }
 
     fn paint_collage(&mut self, viewport: Rect, palette: Palette, dpi: f32, window: &mut Window) {
@@ -2481,16 +2765,16 @@ impl Render for Shell {
             .text_color(palette.text)
             .on_key_down(cx.listener(Self::key_down))
             .on_drop(cx.listener(|shell, paths: &ExternalPaths, _, _| {
-                if let Some(path) = paths.paths().first() {
-                    shell.app.drop_file(path.clone(), &shell.ctx);
-                }
+                shell.app.drop_files(paths.paths().to_vec(), &shell.ctx);
             }))
             .child(self.header(palette, cx))
             .children(self.notice_banner(palette, window, cx))
             .children(self.error_banner(palette, cx))
             .children(self.edit_toolbar(palette, cx))
             .children(self.collage_toolbar(palette, cx))
+            .children(self.frames_toolbar(palette, cx))
             .child(self.canvas(palette, cx))
+            .children(self.frame_row(palette, cx))
             .children(self.preview_strip(palette, cx))
             .child(self.footer(palette, cx))
             .children(self.settings_modal(palette, window, cx))

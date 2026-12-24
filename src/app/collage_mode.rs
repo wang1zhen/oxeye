@@ -5,7 +5,10 @@
 
 use image::imageops::FilterType;
 
-use super::*;
+use super::{
+    collage_file::{Arrangement, is_arrangement},
+    *,
+};
 use crate::collage::{
     BACKGROUNDS, MAX_COLUMNS, MAX_GAP, MAX_ROWS, Placement, SHAPES, SIZES, Spec, canvas_size,
     render,
@@ -28,6 +31,7 @@ enum Done {
     Loaded(usize, SourceRef, Result<RgbaImage, String>),
     Preview(RgbaImage),
     Saved(PathBuf, Result<(), String>),
+    Opened(Result<Arrangement, String>),
 }
 
 pub(super) struct Collage {
@@ -108,6 +112,20 @@ impl Collage {
         self.columns.len() - 1
     }
 
+    pub(super) fn arrangement(&self) -> Arrangement {
+        let cells = self.cells.iter().take(self.count());
+        Arrangement {
+            columns: self.columns.clone(),
+            gap: self.gap,
+            background: self.background,
+            shape: self.shape,
+            size: self.size,
+            cells: cells
+                .map(|cell| Some((cell.source.clone()?, cell.placement)))
+                .collect(),
+        }
+    }
+
     fn set_columns(&mut self, columns: Vec<u8>) {
         self.columns = columns;
         let count = self.count();
@@ -129,6 +147,7 @@ impl Oxeye {
             || self.edit_pending.is_some()
             || self.settings_draft.is_some()
             || self.close_state.requested
+            || self.frames.open
         {
             return;
         }
@@ -253,7 +272,7 @@ impl Oxeye {
         if modifiers.command && !modifiers.alt {
             match key {
                 Key::W | Key::Q => self.request_close(ctx),
-                Key::S if !repeat => self.save_collage(ctx),
+                Key::S if !repeat => self.save_collage(false, ctx),
                 Key::O if !repeat => self.pick_collage_cell(ctx),
                 Key::R => self.place_collage_cell(|place| place.turn(true), ctx),
                 Key::L => self.place_collage_cell(|place| place.turn(false), ctx),
@@ -290,6 +309,10 @@ impl Oxeye {
 
     /// A dropped or picked file: one picture, or an archive's first page.
     pub(super) fn add_collage_file(&mut self, index: usize, path: PathBuf, ctx: &Ctx) {
+        if is_arrangement(&path) {
+            self.open_arrangement(path, ctx);
+            return;
+        }
         if model::supported_path(&path) {
             self.fill_collage_cell(index, SourceRef::file(&path), ctx);
             return;
@@ -306,6 +329,45 @@ impl Oxeye {
             let _ = sender.send(Done::Added(index, first));
             repaint.request_repaint();
         });
+    }
+
+    /// Reads a saved arrangement, which may have to list archives.
+    pub(super) fn open_arrangement(&mut self, path: PathBuf, ctx: &Ctx) {
+        let sender = self.collage.sender.clone();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(Done::Opened(collage_file::load(&path)));
+            repaint.request_repaint();
+        });
+    }
+
+    fn show_arrangement(&mut self, arrangement: Arrangement, ctx: &Ctx) {
+        if self.collage.saving || self.edit_ui.is_some() || self.frames.open {
+            return;
+        }
+        let collage = &mut self.collage;
+        collage.cells = arrangement
+            .cells
+            .into_iter()
+            .map(|cell| match cell {
+                Some((source, placement)) => Cell {
+                    source: Some(source),
+                    image: None,
+                    placement,
+                },
+                None => Cell::default(),
+            })
+            .collect();
+        collage.set_columns(arrangement.columns);
+        collage.active = 0;
+        collage.gap = arrangement.gap;
+        collage.background = arrangement.background;
+        collage.shape = arrangement.shape;
+        collage.size = arrangement.size;
+        if !collage.open {
+            self.toggle_collage(ctx);
+        }
+        self.refresh_collage(ctx);
     }
 
     /// Where the canvas is drawn, and window points per output pixel.
@@ -402,7 +464,9 @@ impl Oxeye {
         }
     }
 
-    pub(super) fn save_collage(&mut self, ctx: &Ctx) {
+    /// Asks where to write the collage, or only its arrangement. The chosen
+    /// name's extension decides which it becomes.
+    pub(super) fn save_collage(&mut self, arrangement: bool, ctx: &Ctx) {
         if self.collage.saving || self.close_state.requested {
             return;
         }
@@ -418,12 +482,28 @@ impl Oxeye {
             .map_or_else(PathBuf::new, Path::to_path_buf);
         ctx.command(Command::PickSave {
             directory,
-            name: "collage.png".to_owned(),
+            name: if arrangement {
+                format!("collage.{}", collage_file::EXTENSION)
+            } else {
+                "collage.png".to_owned()
+            },
         });
     }
 
     pub(super) fn save_collage_to(&mut self, path: PathBuf, ctx: &Ctx) {
         if self.collage.saving || self.close_state.requested {
+            return;
+        }
+        if is_arrangement(&path) {
+            let arrangement = self.collage.arrangement();
+            let sender = self.collage.sender.clone();
+            let repaint = ctx.clone();
+            self.collage.saving = true;
+            std::thread::spawn(move || {
+                let result = collage_file::save(&path, &arrangement);
+                let _ = sender.send(Done::Saved(path, result));
+                repaint.request_repaint();
+            });
             return;
         }
         let format = match export::format_for_path(&path) {
@@ -481,12 +561,23 @@ impl Oxeye {
                     let message = self.text().could_not_add(&error);
                     self.set_feedback(FeedbackKind::Error, message, ctx);
                 }
+                Done::Opened(Ok(arrangement)) => self.show_arrangement(arrangement, ctx),
+                Done::Opened(Err(error)) => {
+                    let message = self.text().collage_open_failed(&error);
+                    self.set_feedback(FeedbackKind::Error, message, ctx);
+                }
                 Done::Loaded(index, source, result) => {
                     self.collage.loading = false;
-                    let cell = &mut self.collage.cells[index];
-                    if cell.source.as_ref() != Some(&source) {
+                    // The cell may have changed or, with another arrangement,
+                    // gone.
+                    let Some(cell) = self
+                        .collage
+                        .cells
+                        .get_mut(index)
+                        .filter(|cell| cell.source.as_ref() == Some(&source))
+                    else {
                         continue;
-                    }
+                    };
                     match result {
                         Ok(image) => {
                             cell.image = Some(Arc::new(image));

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0 — unreleased
+
+- GIF frames (`A`): delete, reorder, and retime frames, choose the size and
+  whether it repeats, with undo and playback of the selection.
+- Make a GIF from images: click previews, pick files, or add everything that
+  follows in the folder. Images of another shape are shown whole between
+  transparent edges. Always saved as a new file.
+- A collage arrangement can be saved as an `.oxeye-collage` file and opened
+  again. It names the images, relative to itself where possible.
+
 ## 0.6.0 — unreleased
 
 - Rename the shown file with `F2`. An existing file is never replaced, and the

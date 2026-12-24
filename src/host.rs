@@ -131,6 +131,7 @@ pub enum Key {
     Num0,
     Num1,
     Num9,
+    A,
     C,
     G,
     L,
@@ -174,6 +175,7 @@ impl Key {
             "0" => Self::Num0,
             "1" => Self::Num1,
             "9" => Self::Num9,
+            "a" => Self::A,
             "c" => Self::C,
             "g" => Self::G,
             "l" => Self::L,
@@ -254,6 +256,8 @@ pub enum Cursor {
 pub enum PickPurpose {
     Open,
     CollageCell(usize),
+    /// One or more pictures for the frames mode.
+    Frame,
 }
 
 /// Window work the core cannot do itself.

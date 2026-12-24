@@ -46,6 +46,8 @@ Zed pins at that commit.
 - `app/ui.rs` — the GPUI shell: builds the views, forwards input, runs the
   queued commands. The only module that names GPUI types.
 - `app/collage_mode.rs` — collage state, input, and background work.
+- `app/collage_file.rs` — the `.oxeye-collage` file.
+- `app/frames_mode.rs` — GIF frames: selection, order, delays, undo, saving.
 - `collage.rs` — collage layout, placement, and rendering.
 - `avif.rs` — AVIF container, grids, alpha, colour conversion, and HDR tone curve.
 - `trash.rs` — the system trash: FreeDesktop on Linux, `NSFileManager` on macOS,
@@ -136,6 +138,9 @@ bindings.
   `Tab` to it and press `Space`.
 - `G` opens and closes the collage. Inside it, drag moves the picture in a cell,
   the wheel zooms it, and `Ctrl`/`Cmd`+`S` saves a new file.
+- `A` opens and closes the GIF frames. Inside: arrows select, with `Shift` a
+  range; `Ctrl`/`Cmd`+`Left`/`Right` move, `Delete` deletes, `+`/`-` retime,
+  `Space` plays, `Ctrl`/`Cmd`+`A` selects all, `Z` undoes, `S` saves, `O` adds.
 - `F2` renames the shown file and `Delete` moves it to the trash, both through a
   dialog; on macOS `Cmd`+`Backspace` works too. Not while editing, and not for
   archive members. The trash dialog starts on Cancel.
@@ -292,7 +297,19 @@ separate single-file component.
   Changes made while a preview renders mark it stale and are drawn next.
 - A collage is always a new PNG/JPEG/WebP/BMP file. It refuses to replace any of
   its own source pictures, and any missing picture fails the whole save.
-- The arrangement survives leaving the mode but not quitting; it is not stored.
+- The arrangement survives leaving the mode. To keep it longer, it can be saved
+  as `.oxeye-collage`: versioned JSON with the layout and the path of each
+  picture, relative with `/` when the picture is in the same folder or below.
+  Unknown versions and values are refused. Such a file opens like a picture.
+
+## GIF frames
+
+- Every frame is held decoded, so saving never reads a source again and undo is
+  only a list of references. Still pictures are shrunk to 1,280 px when added.
+- The first frame sets the shape of the GIF. Others are fitted inside it, with
+  transparent edges.
+- Frames that keep their size share one exact palette when it has at most 255
+  colours, as in GIF editing; otherwise each frame brings its own.
 
 ## Prefetch
 

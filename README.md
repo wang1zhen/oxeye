@@ -13,7 +13,8 @@ A lightweight desktop image viewer and editor built with Rust and GPUI. It focus
 - Lightweight, non-destructive editing: crop with aspect presets, rotate, flip, and undo. The preview updates before anything is written.
 - Overwrite the original with explicit confirmation, or use Save As for PNG/JPEG/WebP/BMP/GIF. Writes are atomic; a failed save leaves the original untouched.
 - Edit animated GIFs: crop, rotate, and flip every frame at once, keeping timing and looping.
-- Collages: 2, 3, or 4 cells or your own columns, with gap, background, and per-picture fit, zoom, and rotation.
+- Delete, reorder, and retime GIF frames, or make a GIF from images.
+- Collages: 2, 3, or 4 cells or your own columns, with gap, background, and per-picture fit, zoom, and rotation. Arrangements can be saved and opened again.
 - Read AVIF, including 10-bit and HDR pictures.
 - Rename files, move them to the trash, and sort a folder by name, date, or size.
 - Copy the current image to the clipboard.
@@ -26,7 +27,8 @@ A lightweight desktop image viewer and editor built with Rust and GPUI. It focus
 
 - Editing supports PNG, JPEG, WebP, BMP, and GIF images, including archive members (saved as a copy only). AVIF can be edited too, but only saved in another format. TIFF and ICO stay read-only; Oxeye rejects editing them instead of silently flattening a multi-page file.
 - Edits to an animated GIF apply to every frame. GIF frames hold up to 255 colors here; frames with more are reduced, and soft transparency becomes hard. The save dialog says so.
-- `G` opens a collage of the current picture and the ones after it. Drag to move a picture in its cell, scroll to zoom. A collage is always saved as a new file.
+- `G` opens a collage of the current picture and the ones after it. Drag to move a picture in its cell, scroll to zoom. A collage is always saved as a new file. "Save arrangement" writes an `.oxeye-collage` file instead, which names the images and opens like a picture.
+- `A` shows a GIF as a row of frames, or starts one from the current image. Click a preview to add it after the selected frame; `Shift` selects several. The result is always a new GIF.
 - Enter editing with `C`; the current display rotation is baked in once, and exiting restores the original image and direction. Crop presets are Free, 1:1, 4:3, 3:2, 16:9, and Original.
 - `Ctrl`/`Cmd`+`S` overwrites the original only after a confirmation that names the full path and target format. `Ctrl`/`Cmd`+`Shift`+`S` writes a copy; an unknown extension is an error, not a guessed format.
 - Overwriting uses a same-directory temporary file, `fsync`, and an atomic rename. Cancelling or failing a save leaves the original bytes and permissions unchanged.
@@ -35,7 +37,7 @@ A lightweight desktop image viewer and editor built with Rust and GPUI. It focus
 
 ## Roadmap
 
-Everything up to 0.6.0 is done but not released yet. See [docs/roadmap.md](docs/roadmap.md) for details and current status.
+Everything up to 0.7.0 is done but not released yet. See [docs/roadmap.md](docs/roadmap.md) for details and current status.
 
 ## Download
 
@@ -80,6 +82,7 @@ Without a path, Oxeye opens an empty window. Use Open, `Ctrl`/`Cmd`+`O`, or drop
 | Apply / cancel crop | `Enter` / `Esc` |
 | Flip horizontally / vertically | `X` / `Y` |
 | Open / close collage | `G` |
+| GIF frames | `A` |
 | Rename | `F2` |
 | Move to trash (with confirmation) | `Delete` (`Cmd`+`Backspace` also works on macOS) |
 | Undo edit | `Ctrl`+`Z` / `Cmd`+`Z` |

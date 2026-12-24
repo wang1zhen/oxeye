@@ -218,7 +218,7 @@ pub fn encode_to(
             encoder.encode(img.as_raw(), width, height, ExtendedColorType::Rgba8)?;
         }
         ExportFormat::Gif => {
-            crate::gif_export::encode(&mut *w, 1, LoopMode::Once, &[img], |_| {
+            crate::gif_export::encode(&mut *w, 1, LoopMode::Once, Some(&[img]), |_| {
                 Ok((img.clone(), Duration::ZERO))
             })?;
         }

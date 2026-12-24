@@ -50,7 +50,7 @@ fn requested_source_work_spread(
     )
 }
 
-fn write_test_gif(path: &Path) {
+pub(super) fn write_test_gif(path: &Path) {
     let file = std::fs::File::create(path).unwrap();
     let mut encoder = gif::Encoder::new(file, 1, 1, &[255, 0, 0, 0, 255, 0]).unwrap();
     encoder.set_repeat(gif::Repeat::Infinite).unwrap();
@@ -3120,9 +3120,13 @@ fn animated_gif_edits_reach_every_frame_and_exit_restores_the_animation() {
     let write = |path: &Path| {
         export::atomic_write_with(path, |file| {
             let sources: Vec<_> = frames.iter().collect();
-            gif_export::encode(file, 3, model::LoopMode::Infinite, &sources, |index| {
-                Ok((frames[index].clone(), Duration::from_millis(200)))
-            })
+            gif_export::encode(
+                file,
+                3,
+                model::LoopMode::Infinite,
+                Some(&sources),
+                |index| Ok((frames[index].clone(), Duration::from_millis(200))),
+            )
         })
         .unwrap()
     };

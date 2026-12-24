@@ -105,12 +105,13 @@ fn changed(previous: Option<&RgbaImage>, current: &RgbaImage) -> Option<[u32; 4]
 
 /// Encodes `count` frames. `frame(i)` yields the finished picture and how long
 /// it stays; every picture must have the size of the first. `palette_source`
-/// lists pixels covering every colour, used to share one palette when they fit.
+/// lists pixels covering every colour, used to share one palette when they fit;
+/// without it each frame brings its own.
 pub fn encode(
     writer: impl Write,
     count: usize,
     loop_mode: LoopMode,
-    palette_source: &[&RgbaImage],
+    palette_source: Option<&[&RgbaImage]>,
     mut frame: impl FnMut(usize) -> Result<(RgbaImage, Duration), ExportError>,
 ) -> Result<(), ExportError> {
     if count == 0 {
@@ -130,11 +131,13 @@ pub fn encode(
         return Err(invalid);
     }
 
-    let mut shared = Palette::exact(
-        palette_source
-            .iter()
-            .flat_map(|image| image.pixels().filter_map(color)),
-    );
+    let mut shared = palette_source.and_then(|images| {
+        Palette::exact(
+            images
+                .iter()
+                .flat_map(|image| image.pixels().filter_map(color)),
+        )
+    });
     let mut global = Vec::new();
     if let Some(palette) = &shared {
         // The slot after the last colour is the transparent one.
@@ -262,10 +265,16 @@ mod tests {
     ) -> (Vec<u8>, crate::model::LoadedMedia) {
         let mut bytes = Vec::new();
         let sources: Vec<_> = frames.iter().collect();
-        encode(&mut bytes, frames.len(), loop_mode, &sources, |index| {
-            let delay = Duration::from_millis(50 + 10 * index as u64);
-            Ok((frames[index].clone(), delay))
-        })
+        encode(
+            &mut bytes,
+            frames.len(),
+            loop_mode,
+            Some(&sources),
+            |index| {
+                let delay = Duration::from_millis(50 + 10 * index as u64);
+                Ok((frames[index].clone(), delay))
+            },
+        )
         .unwrap();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("out.gif");
@@ -361,10 +370,10 @@ mod tests {
     #[test]
     fn a_frame_failure_or_size_change_is_an_error() {
         let ok = RgbaImage::from_pixel(2, 2, Rgba([1, 2, 3, 255]));
-        let result = encode(Vec::new(), 2, LoopMode::Once, &[&ok], |index| {
+        let result = encode(Vec::new(), 2, LoopMode::Once, Some(&[&ok]), |index| {
             Ok((RgbaImage::new(2 + index as u32, 2), Duration::ZERO))
         });
         assert!(matches!(result, Err(ExportError::InvalidDimensions { .. })));
-        assert!(encode(Vec::new(), 0, LoopMode::Once, &[], |_| unreachable!()).is_err());
+        assert!(encode(Vec::new(), 0, LoopMode::Once, None, |_| unreachable!()).is_err());
     }
 }

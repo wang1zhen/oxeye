@@ -27,14 +27,14 @@
 - Rename and move to trash, natural name order, and sorting by date or size.
 - AVIF reading in pure Rust, without system libraries.
 
+## Unreleased: 0.7.0
+
+- A frames mode that rearranges a GIF or builds one from images.
+- Collage arrangements as files.
+
 ## Next
 
 Each milestone ships on its own, and later ones may be reordered.
-
-**0.7.0 — more from GIFs and collages**
-
-- Delete, reorder, and retime GIF frames; make a GIF from selected images.
-- Save a collage arrangement and open it again.
 
 **1.0.0 — easy to install and trust**
 
@@ -117,7 +117,8 @@ Each milestone ships on its own, and later ones may be reordered.
 
 - TIFF and ICO cannot be edited. Archive members can only be saved as a copy,
   and AVIF only in another format.
-- GIF edits apply to every frame; frames cannot be added, removed, or retimed.
+- Crop, rotate, and flip apply to every GIF frame. The frames mode keeps all
+  frames in memory, at most 512 MiB, and images in it at most 1280 px.
 - JPEG edits off the block grid, and all edits of progressive JPEGs, are lossy
   re-encodes. WebP is lossless-only and may grow.
 - Colours are shown as sRGB whatever the monitor's own profile says. CMYK and

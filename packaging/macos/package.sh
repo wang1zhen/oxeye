@@ -5,7 +5,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 export RUSTUP_TOOLCHAIN=1.98.1
 export MACOSX_DEPLOYMENT_TARGET=12.0
-version=0.6.0
+version=0.7.0
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$root/dist"

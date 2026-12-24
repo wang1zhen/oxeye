@@ -76,6 +76,7 @@ enum Action {
     WideToggle,
     Edit,
     Collage,
+    Frames,
     Rename,
     Trash,
     UndoEdit,
@@ -144,6 +145,7 @@ fn key_action(key: Key, modifiers: Modifiers) -> Option<Action> {
         Key::W if !modifiers.shift => Some(Action::WideToggle),
         Key::C if !modifiers.shift => Some(Action::Edit),
         Key::G if !modifiers.shift => Some(Action::Collage),
+        Key::A if !modifiers.shift => Some(Action::Frames),
         Key::X if !modifiers.shift => Some(Action::FlipHorizontal),
         Key::Y if !modifiers.shift => Some(Action::FlipVertical),
         Key::Enter => Some(Action::CropApply),
@@ -158,6 +160,7 @@ fn action_allows_repeat(action: Action) -> bool {
             | Action::WideToggle
             | Action::Edit
             | Action::Collage
+            | Action::Frames
             | Action::Rename
             | Action::Trash
             | Action::UndoEdit
@@ -865,10 +868,16 @@ fn save_animation(
         .map(|frame| frame.pixels.as_ref())
         .collect();
     export::atomic_write_with(path, |file| {
-        gif_export::encode(file, sources.len(), media.loop_mode, &sources, |index| {
-            let frame = &media.frames[index];
-            Ok((Arc::unwrap_or_clone(pose.bake(&frame.pixels)), frame.delay))
-        })
+        gif_export::encode(
+            file,
+            sources.len(),
+            media.loop_mode,
+            Some(&sources),
+            |index| {
+                let frame = &media.frames[index];
+                Ok((Arc::unwrap_or_clone(pose.bake(&frame.pixels)), frame.delay))
+            },
+        )
     })
 }
 
@@ -1603,6 +1612,7 @@ struct Oxeye {
     confirm_control: usize,
     collage: collage_mode::Collage,
     files: file_actions::FileActions,
+    frames: frames_mode::Frames,
 }
 
 impl Oxeye {
@@ -1687,6 +1697,7 @@ impl Oxeye {
             confirm_control: CONFIRM_CANCEL,
             collage: collage_mode::Collage::default(),
             files: file_actions::FileActions::default(),
+            frames: frames_mode::Frames::default(),
             close_state: CloseState::default(),
             save_revision: 0,
             saves: Arc::new(Mutex::new(SaveQueue::default())),
@@ -2427,6 +2438,12 @@ impl Oxeye {
     /// Opens without touching the disk on the UI thread. The scan result is
     /// picked up by [`Self::poll_opening`]; a later open replaces it.
     pub fn request_open(&mut self, path: PathBuf, ctx: &Ctx) {
+        if collage_file::is_arrangement(&path) {
+            if !self.editing() {
+                self.open_arrangement(path, ctx);
+            }
+            return;
+        }
         if !self.begin_open(ctx) {
             return;
         }
@@ -3165,9 +3182,9 @@ impl Oxeye {
         self.set_feedback(FeedbackKind::Success, message.to_owned(), ctx);
     }
 
-    /// Editing or arranging a collage: browsing is off either way.
+    /// Editing or arranging: browsing is off either way.
     fn editing(&self) -> bool {
-        self.edit_ui.is_some() || self.collage.open
+        self.edit_ui.is_some() || self.arranging()
     }
 
     fn request_edit(&mut self, crop: bool, ctx: &Ctx) {
@@ -3649,6 +3666,10 @@ impl Oxeye {
             self.save_collage_to(path, ctx);
             return;
         }
+        if self.frames.open {
+            self.save_frames_to(path, ctx);
+            return;
+        }
         let Some(edit) = self
             .edit_ui
             .as_ref()
@@ -3811,10 +3832,14 @@ impl Oxeye {
     }
 
     fn perform(&mut self, action: Action, viewport: Rect, ctx: &Ctx) {
-        // The hidden picture must not change behind the collage.
-        if self.collage.open
-            && !matches!(action, Action::Collage | Action::Fullscreen | Action::Close)
-        {
+        // The hidden picture must not change behind a collage or frames.
+        let own = match action {
+            Action::Collage => self.collage.open,
+            Action::Frames => self.frames.open,
+            Action::Fullscreen | Action::Close => true,
+            _ => false,
+        };
+        if self.arranging() && !own {
             return;
         }
         if self.editing()
@@ -3938,6 +3963,7 @@ impl Oxeye {
                 }
             }
             Action::Collage => self.toggle_collage(ctx),
+            Action::Frames => self.toggle_frames(ctx),
             Action::UndoEdit => self.undo_edit(ctx),
             Action::FlipHorizontal => {
                 self.apply_edit_op(edit::EditOp::FlipHorizontal, ctx);
@@ -3983,6 +4009,10 @@ impl Oxeye {
             return;
         }
         if self.collage.open && self.collage_key(key, modifiers, repeat, ctx) {
+            ctx.request_repaint();
+            return;
+        }
+        if self.frames.open && self.frames_key(key, modifiers, repeat, ctx) {
             ctx.request_repaint();
             return;
         }
@@ -4072,7 +4102,7 @@ impl Oxeye {
             self.collage_wheel(pos, (points * 0.005).clamp(-1., 1.).exp(), ctx);
             return;
         }
-        if self.tiled.is_none() || points == 0. {
+        if self.tiled.is_none() || points == 0. || self.frames.open {
             return;
         }
         let center = self.viewport.center();
@@ -4090,7 +4120,7 @@ impl Oxeye {
             self.collage_press(pos, clicks, ctx);
             return;
         }
-        if self.tiled.is_none() {
+        if self.tiled.is_none() || self.frames.open {
             return;
         }
         if clicks == 2 && self.reset_crop() {
@@ -4183,6 +4213,10 @@ impl Oxeye {
     fn strip_clicked(&mut self, source: SourceRef, ctx: &Ctx) {
         if self.collage.open {
             self.fill_collage_cell(self.collage.active, source, ctx);
+            return;
+        }
+        if self.frames.open {
+            self.load_frames(vec![source], ctx);
             return;
         }
         self.load(ctx, source, false);
@@ -4289,6 +4323,9 @@ impl Oxeye {
         if self.collage.open {
             return self.collage_dragging().then_some(Cursor::Grabbing);
         }
+        if self.frames.open {
+            return None;
+        }
         self.tiled.as_ref()?;
         let dragging = self.canvas_press.is_some_and(|press| press.moved);
         if dragging {
@@ -4338,6 +4375,7 @@ impl Oxeye {
         self.resolve_pending_edit(ctx);
         self.poll_save(ctx);
         self.poll_collage(ctx);
+        self.poll_frames(ctx);
         self.poll_file_action(ctx);
         self.fill_cached_dimensions();
         self.tick(ctx);
@@ -4351,9 +4389,19 @@ impl Oxeye {
             || self.files.dialog.is_some()
     }
 
-    pub fn picked_open(&mut self, purpose: PickPurpose, path: PathBuf, ctx: &Ctx) {
+    pub fn picked_open(&mut self, purpose: PickPurpose, paths: Vec<PathBuf>, ctx: &Ctx) {
+        if purpose == PickPurpose::Frame {
+            if self.frames.open {
+                self.add_frame_files(&paths, ctx);
+            }
+            return;
+        }
+        let Some(path) = paths.into_iter().next() else {
+            return;
+        };
         match purpose {
-            PickPurpose::Open => self.drop_file(path, ctx),
+            PickPurpose::Frame => {}
+            PickPurpose::Open => self.drop_files(vec![path], ctx),
             PickPurpose::CollageCell(index) => {
                 if self.collage.open {
                     self.add_collage_file(index, path, ctx);
@@ -4366,7 +4414,7 @@ impl Oxeye {
     fn badge(&self) -> Option<(String, BadgeTone)> {
         // While cropping it would sit on the corner handles, and the crop frame
         // already says the app is in edit mode.
-        if self.tiled.is_none() || self.crop_active() || self.collage.open {
+        if self.tiled.is_none() || self.crop_active() || self.arranging() {
             return None;
         }
         let text = self.text();
@@ -4401,7 +4449,15 @@ impl Oxeye {
         }
     }
 
-    pub fn drop_file(&mut self, path: PathBuf, ctx: &Ctx) {
+    /// The frames mode takes all of them, everything else the first.
+    pub fn drop_files(&mut self, paths: Vec<PathBuf>, ctx: &Ctx) {
+        if self.frames.open {
+            self.add_frame_files(&paths, ctx);
+            return;
+        }
+        let Some(path) = paths.into_iter().next() else {
+            return;
+        };
         if self.collage.open {
             self.add_collage_file(self.collage.active, path, ctx);
             return;
@@ -4438,6 +4494,7 @@ impl Oxeye {
             .as_ref()
             .is_some_and(|edit| edit.saving.is_some())
             && !self.collage.saving
+            && !self.frames.saving
             && !self.files.running()
         {
             return false;
@@ -4538,6 +4595,9 @@ impl Oxeye {
         if self.collage.open {
             return self.collage_status();
         }
+        if self.frames.open {
+            return self.frames_status();
+        }
         let name = self.selected.as_ref().map(source_label).unwrap_or_default();
         let text = self.text();
         if self.selected.is_some() && self.selected != self.displayed && !self.busy() {
@@ -4634,8 +4694,10 @@ impl Drop for Oxeye {
     }
 }
 
+mod collage_file;
 mod collage_mode;
 mod file_actions;
+mod frames_mode;
 #[cfg(test)]
 mod tests;
 mod ui;
