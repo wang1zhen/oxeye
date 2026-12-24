@@ -16,6 +16,7 @@
 - Dragging right after entering crop draws a new selection.
 - `Ctrl`/`Cmd`+`Q` also closes the window. Large folders and archives open
   without freezing the window.
+- Oxeye is now licensed under the WTFPL instead of MIT.
 
 ### Requirements
 
