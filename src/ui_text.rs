@@ -87,7 +87,8 @@ pub struct Catalog {
     pub editing: &'static str,
     pub editing_unsaved: &'static str,
     pub edit_unsupported_format: &'static str,
-    pub edit_single_frame: &'static str,
+    pub edit_frame_prefix: &'static str,
+    pub edit_frame_tooltip: &'static str,
     pub edit_source_mismatch: &'static str,
     pub edit_failed_prefix: &'static str,
     pub edit_empty: &'static str,
@@ -136,7 +137,10 @@ pub struct Catalog {
     pub save_confirm_irreversible: &'static str,
     pub save_confirm_atomic: &'static str,
     pub save_confirm_transparency: &'static str,
+    pub save_confirm_warning_gif: &'static str,
     pub save_confirm_webp: &'static str,
+    pub save_confirm_gif: &'static str,
+    pub save_confirm_one_frame: &'static str,
     pub save_confirm_quality: &'static str,
     pub save_confirm_replace: &'static str,
     pub save_confirm_replace_tooltip: &'static str,
@@ -179,6 +183,32 @@ pub struct Catalog {
     pub copy_failed_prefix: &'static str,
     pub dialog_failed_prefix: &'static str,
     pub quit: &'static str,
+
+    pub collage: &'static str,
+    pub collage_tooltip: &'static str,
+    pub collage_layout_tooltip: &'static str,
+    pub collage_columns: &'static str,
+    pub collage_rows: &'static str,
+    pub collage_rows_tooltip: &'static str,
+    pub collage_gap: &'static str,
+    pub collage_background_tooltip: &'static str,
+    pub collage_shape_tooltip: &'static str,
+    pub collage_size_tooltip: &'static str,
+    pub collage_fill: &'static str,
+    pub collage_fit: &'static str,
+    pub collage_fit_tooltip: &'static str,
+    pub collage_choose: &'static str,
+    pub collage_choose_tooltip: &'static str,
+    pub collage_clear: &'static str,
+    pub collage_clear_tooltip: &'static str,
+    pub collage_rotate_tooltip: &'static str,
+    pub collage_save_tooltip: &'static str,
+    pub collage_exit_tooltip: &'static str,
+    pub collage_cell_hint: &'static str,
+    pub collage_hint: &'static str,
+    pub collage_empty: &'static str,
+    pub collage_target_is_source: &'static str,
+    pub collage_add_failed_prefix: &'static str,
 }
 
 pub static EN: Catalog = Catalog {
@@ -261,8 +291,9 @@ pub static EN: Catalog = Catalog {
 
     editing: "Editing",
     editing_unsaved: "Editing · unsaved",
-    edit_unsupported_format: "Editing supports only PNG, JPEG, WebP, and BMP. GIF, TIFF, and ICO stay read-only; archive members can be edited but only saved as a copy.",
-    edit_single_frame: "Editing supports a single still image; animations stay read-only.",
+    edit_unsupported_format: "Editing supports PNG, JPEG, WebP, BMP, and GIF. TIFF and ICO stay read-only; archive members can be edited but only saved as a copy.",
+    edit_frame_prefix: "Frame ",
+    edit_frame_tooltip: "Show another frame; edits apply to all frames",
     edit_source_mismatch: "The selected file does not match the displayed image; reopen it before editing.",
     edit_failed_prefix: "Could not edit: ",
     edit_empty: "The image has no pixels to edit.",
@@ -311,7 +342,10 @@ pub static EN: Catalog = Catalog {
     save_confirm_irreversible: "Once saved, an overwrite cannot be undone in Oxeye.",
     save_confirm_atomic: "Writes a temporary file, then swaps it in for the target.",
     save_confirm_transparency: "This JPEG has transparency; alpha will be lost.",
+    save_confirm_warning_gif: "Comments and other metadata are not kept. Frames, timing, and looping are.",
     save_confirm_webp: "WebP is written lossless; the file may get larger.",
+    save_confirm_gif: "GIF stores up to 255 colors per frame: frames with more are reduced, and partial transparency becomes on or off.",
+    save_confirm_one_frame: "Only the frame shown is saved; choose .gif to keep the animation.",
     save_confirm_quality: "JPEG quality",
     save_confirm_replace: "Replace",
     save_confirm_replace_tooltip: "Replace the file on disk",
@@ -354,6 +388,32 @@ pub static EN: Catalog = Catalog {
     copy_failed_prefix: "Could not copy: ",
     dialog_failed_prefix: "Could not open the file dialog: ",
     quit: "Quit Oxeye",
+
+    collage: "Collage",
+    collage_tooltip: "Arrange several images in one picture · G",
+    collage_layout_tooltip: "Use this layout",
+    collage_columns: "Columns",
+    collage_rows: "Rows here",
+    collage_rows_tooltip: "Cells in the selected cell’s column",
+    collage_gap: "Gap",
+    collage_background_tooltip: "Background color",
+    collage_shape_tooltip: "Change the picture’s proportions",
+    collage_size_tooltip: "Change the output size (longer side)",
+    collage_fill: "Fill",
+    collage_fit: "Fit whole",
+    collage_fit_tooltip: "Fill the cell or show the whole image · Space",
+    collage_choose: "Choose file…",
+    collage_choose_tooltip: "Put a file into the selected cell · Ctrl/Cmd+O",
+    collage_clear: "Clear cell",
+    collage_clear_tooltip: "Remove the image from the selected cell · Delete",
+    collage_rotate_tooltip: "Rotate the selected cell · Ctrl/Cmd+R / L",
+    collage_save_tooltip: "Write the collage to a new file · Ctrl/Cmd+S",
+    collage_exit_tooltip: "Back to viewing; the arrangement is kept until you quit · Esc",
+    collage_cell_hint: "Click a preview, drop a file, or double-click the cell",
+    collage_hint: "Drag to move · scroll to zoom · double-click to reset · arrow keys select",
+    collage_empty: "Add at least one image first.",
+    collage_target_is_source: "That file is used in the collage. Choose another name.",
+    collage_add_failed_prefix: "Could not add the image: ",
 };
 
 pub static ZH: Catalog = Catalog {
@@ -436,8 +496,9 @@ pub static ZH: Catalog = Catalog {
 
     editing: "编辑中",
     editing_unsaved: "编辑中 · 未保存",
-    edit_unsupported_format: "仅支持编辑 PNG、JPEG、WebP、BMP。GIF、TIFF、ICO 保持只读；压缩包成员可编辑，但只能另存为。",
-    edit_single_frame: "仅支持编辑单张静态图片；动画保持只读。",
+    edit_unsupported_format: "可编辑 PNG、JPEG、WebP、BMP 和 GIF。TIFF 和 ICO 保持只读；归档内的图片可编辑，但只能另存为副本。",
+    edit_frame_prefix: "第 ",
+    edit_frame_tooltip: "查看其他帧；编辑会应用到所有帧",
     edit_source_mismatch: "所选文件与当前显示的图片不一致，请重新打开后再编辑。",
     edit_failed_prefix: "无法编辑：",
     edit_empty: "这张图片没有可编辑的像素。",
@@ -486,7 +547,10 @@ pub static ZH: Catalog = Catalog {
     save_confirm_irreversible: "覆盖保存后无法在 Oxeye 中撤销。",
     save_confirm_atomic: "先写入临时文件，再原子替换目标。",
     save_confirm_transparency: "该 JPEG 含透明通道，保存后透明信息会丢失。",
+    save_confirm_warning_gif: "不保留注释等元数据；帧、时长和循环方式会保留。",
     save_confirm_webp: "WebP 使用无损编码，文件可能变大。",
+    save_confirm_gif: "GIF 每帧最多 255 种颜色：超出的帧会减色，半透明会变为全透明或不透明。",
+    save_confirm_one_frame: "只保存当前显示的这一帧；要保留动画请选择 .gif。",
     save_confirm_quality: "JPEG 质量",
     save_confirm_replace: "替换",
     save_confirm_replace_tooltip: "替换磁盘上的文件",
@@ -529,6 +593,32 @@ pub static ZH: Catalog = Catalog {
     copy_failed_prefix: "无法复制：",
     dialog_failed_prefix: "无法打开文件对话框：",
     quit: "退出 Oxeye",
+
+    collage: "拼图",
+    collage_tooltip: "把多张图片拼成一张 · G",
+    collage_layout_tooltip: "使用此布局",
+    collage_columns: "列数",
+    collage_rows: "本列行数",
+    collage_rows_tooltip: "所选格子所在列的格数",
+    collage_gap: "间距",
+    collage_background_tooltip: "背景颜色",
+    collage_shape_tooltip: "切换画面比例",
+    collage_size_tooltip: "切换输出尺寸（长边）",
+    collage_fill: "填满",
+    collage_fit: "完整显示",
+    collage_fit_tooltip: "填满格子或完整显示图片 · 空格",
+    collage_choose: "选择文件…",
+    collage_choose_tooltip: "把文件放入所选格子 · Ctrl/Cmd+O",
+    collage_clear: "清空格子",
+    collage_clear_tooltip: "移除所选格子中的图片 · Delete",
+    collage_rotate_tooltip: "旋转所选格子 · Ctrl/Cmd+R / L",
+    collage_save_tooltip: "将拼图写入新文件 · Ctrl/Cmd+S",
+    collage_exit_tooltip: "返回看图；退出程序前会保留当前排列 · Esc",
+    collage_cell_hint: "点击预览图、拖入文件或双击格子",
+    collage_hint: "拖动移动 · 滚轮缩放 · 双击复位 · 方向键选择",
+    collage_empty: "请先添加至少一张图片。",
+    collage_target_is_source: "该文件正用于拼图，请换一个文件名。",
+    collage_add_failed_prefix: "无法添加图片：",
 };
 
 pub static JA: Catalog = Catalog {
@@ -611,8 +701,9 @@ pub static JA: Catalog = Catalog {
 
     editing: "編集中",
     editing_unsaved: "編集中・未保存",
-    edit_unsupported_format: "編集できるのは PNG、JPEG、WebP、BMP のみです。GIF、TIFF、ICO は読み取り専用で、書庫内ファイルは編集できますが「名前を付けて保存」のみです。",
-    edit_single_frame: "編集できるのは静止画像 1 枚のみです。アニメーションは読み取り専用です。",
+    edit_unsupported_format: "編集できるのは PNG、JPEG、WebP、BMP、GIF です。TIFF と ICO は読み取り専用です。アーカイブ内の画像は編集できますが、別名保存のみ可能です。",
+    edit_frame_prefix: "フレーム ",
+    edit_frame_tooltip: "別のフレームを表示します。編集は全フレームに適用されます",
     edit_source_mismatch: "選択中のファイルと表示中の画像が一致しません。開き直してから編集してください。",
     edit_failed_prefix: "編集できません：",
     edit_empty: "編集できるピクセルがありません。",
@@ -661,7 +752,10 @@ pub static JA: Catalog = Catalog {
     save_confirm_irreversible: "上書き保存は Oxeye 内では取り消せません。",
     save_confirm_atomic: "一時ファイルに書き出してから、対象と置き換えます。",
     save_confirm_transparency: "この JPEG には透明度があり、保存すると失われます。",
+    save_confirm_warning_gif: "コメントなどのメタデータは保持されません。フレーム、表示時間、ループは保持されます。",
     save_confirm_webp: "WebP は可逆圧縮で書き出すため、ファイルが大きくなる場合があります。",
+    save_confirm_gif: "GIF は 1 フレームにつき最大 255 色です。超えるフレームは減色され、半透明は透明か不透明になります。",
+    save_confirm_one_frame: "表示中のフレームだけを保存します。アニメーションを残すには .gif を選んでください。",
     save_confirm_quality: "JPEG 品質",
     save_confirm_replace: "置き換える",
     save_confirm_replace_tooltip: "ディスク上のファイルを置き換える",
@@ -704,6 +798,32 @@ pub static JA: Catalog = Catalog {
     copy_failed_prefix: "コピーできませんでした：",
     dialog_failed_prefix: "ファイルダイアログを開けませんでした：",
     quit: "Oxeye を終了",
+
+    collage: "コラージュ",
+    collage_tooltip: "複数の画像を1枚に並べます · G",
+    collage_layout_tooltip: "このレイアウトを使います",
+    collage_columns: "列数",
+    collage_rows: "この列の行数",
+    collage_rows_tooltip: "選択中のセルがある列のセル数",
+    collage_gap: "間隔",
+    collage_background_tooltip: "背景色",
+    collage_shape_tooltip: "画像の縦横比を切り替えます",
+    collage_size_tooltip: "出力サイズ（長辺）を切り替えます",
+    collage_fill: "全体を埋める",
+    collage_fit: "全体を表示",
+    collage_fit_tooltip: "セルを埋めるか画像全体を表示します · Space",
+    collage_choose: "ファイルを選択…",
+    collage_choose_tooltip: "選択中のセルにファイルを入れます · Ctrl/Cmd+O",
+    collage_clear: "セルを空にする",
+    collage_clear_tooltip: "選択中のセルから画像を外します · Delete",
+    collage_rotate_tooltip: "選択中のセルを回転します · Ctrl/Cmd+R / L",
+    collage_save_tooltip: "コラージュを新しいファイルに保存します · Ctrl/Cmd+S",
+    collage_exit_tooltip: "表示に戻ります。配置は終了するまで残ります · Esc",
+    collage_cell_hint: "プレビューをクリック、ファイルをドロップ、またはセルをダブルクリック",
+    collage_hint: "ドラッグで移動 · スクロールで拡大 · ダブルクリックで戻す · 矢印キーで選択",
+    collage_empty: "先に画像を1枚以上追加してください。",
+    collage_target_is_source: "そのファイルはコラージュで使われています。別の名前を選んでください。",
+    collage_add_failed_prefix: "画像を追加できませんでした：",
 };
 
 /// `Automatic` is resolved before this is called; mapping it to English keeps
@@ -735,6 +855,18 @@ impl Catalog {
 
     pub fn edit_failed(&self, error: &str) -> String {
         format!("{}{error}", self.edit_failed_prefix)
+    }
+
+    pub fn could_not_add(&self, error: &str) -> String {
+        format!("{}{error}", self.collage_add_failed_prefix)
+    }
+
+    pub fn edit_frame(&self, frame: usize, count: usize) -> String {
+        let suffix = match self.ui_language {
+            Language::SimplifiedChinese => " 帧",
+            _ => "",
+        };
+        format!("{}{frame} / {count}{suffix}", self.edit_frame_prefix)
     }
 
     pub fn save_confirm_format(&self, format: &str) -> String {
@@ -1038,7 +1170,45 @@ mod tests {
             ("editing", catalog.editing),
             ("editing_unsaved", catalog.editing_unsaved),
             ("edit_unsupported_format", catalog.edit_unsupported_format),
-            ("edit_single_frame", catalog.edit_single_frame),
+            ("edit_frame_prefix", catalog.edit_frame_prefix),
+            ("edit_frame_tooltip", catalog.edit_frame_tooltip),
+            ("save_confirm_warning_gif", catalog.save_confirm_warning_gif),
+            ("save_confirm_gif", catalog.save_confirm_gif),
+            ("save_confirm_one_frame", catalog.save_confirm_one_frame),
+            ("copy_failed_prefix", catalog.copy_failed_prefix),
+            ("dialog_failed_prefix", catalog.dialog_failed_prefix),
+            ("quit", catalog.quit),
+            ("collage", catalog.collage),
+            ("collage_tooltip", catalog.collage_tooltip),
+            ("collage_layout_tooltip", catalog.collage_layout_tooltip),
+            ("collage_columns", catalog.collage_columns),
+            ("collage_rows", catalog.collage_rows),
+            ("collage_rows_tooltip", catalog.collage_rows_tooltip),
+            ("collage_gap", catalog.collage_gap),
+            (
+                "collage_background_tooltip",
+                catalog.collage_background_tooltip,
+            ),
+            ("collage_shape_tooltip", catalog.collage_shape_tooltip),
+            ("collage_size_tooltip", catalog.collage_size_tooltip),
+            ("collage_fill", catalog.collage_fill),
+            ("collage_fit", catalog.collage_fit),
+            ("collage_fit_tooltip", catalog.collage_fit_tooltip),
+            ("collage_choose", catalog.collage_choose),
+            ("collage_choose_tooltip", catalog.collage_choose_tooltip),
+            ("collage_clear", catalog.collage_clear),
+            ("collage_clear_tooltip", catalog.collage_clear_tooltip),
+            ("collage_rotate_tooltip", catalog.collage_rotate_tooltip),
+            ("collage_save_tooltip", catalog.collage_save_tooltip),
+            ("collage_exit_tooltip", catalog.collage_exit_tooltip),
+            ("collage_cell_hint", catalog.collage_cell_hint),
+            ("collage_hint", catalog.collage_hint),
+            ("collage_empty", catalog.collage_empty),
+            ("collage_target_is_source", catalog.collage_target_is_source),
+            (
+                "collage_add_failed_prefix",
+                catalog.collage_add_failed_prefix,
+            ),
             ("edit_source_mismatch", catalog.edit_source_mismatch),
             ("edit_failed_prefix", catalog.edit_failed_prefix),
             ("edit_empty", catalog.edit_empty),
@@ -1146,7 +1316,7 @@ mod tests {
     #[test]
     fn every_catalog_field_is_non_empty() {
         for catalog in [&EN, &ZH, &JA] {
-            assert_eq!(fields(catalog).len(), 161, "catalog field list is stale");
+            assert_eq!(fields(catalog).len(), 193, "catalog field list is stale");
             for (name, value) in fields(catalog) {
                 assert!(!value.trim().is_empty(), "{name} is empty");
             }

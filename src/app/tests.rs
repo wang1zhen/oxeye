@@ -77,7 +77,7 @@ fn test_settings() -> AppSettings {
     }
 }
 
-fn test_app() -> Oxeye {
+pub(super) fn test_app() -> Oxeye {
     // A path that must not exist: these tests never persist progress.
     test_app_at(Path::new("oxeye-test-progress.json"))
 }
@@ -91,7 +91,7 @@ fn test_app_at(progress: &Path) -> Oxeye {
     )
 }
 
-fn wait_until(mut condition: impl FnMut() -> bool) {
+pub(super) fn wait_until(mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !condition() {
         assert!(Instant::now() < deadline, "background UI work timed out");
@@ -117,7 +117,7 @@ fn png_bytes(color: u8) -> Vec<u8> {
     png_of(2, 3, color)
 }
 
-fn png_of(width: u32, height: u32, color: u8) -> Vec<u8> {
+pub(super) fn png_of(width: u32, height: u32, color: u8) -> Vec<u8> {
     let mut bytes = std::io::Cursor::new(Vec::new());
     RgbaImage::from_pixel(width, height, image::Rgba([color, 20, 30, 255]))
         .write_to(&mut bytes, image::ImageFormat::Png)
@@ -2860,10 +2860,10 @@ fn book_edit_remembers_and_restores_book_mode() {
 }
 
 #[test]
-fn edit_rejects_read_only_formats_animated_media_and_archive_overwrite() {
+fn edit_rejects_read_only_formats_and_archive_overwrite() {
     use crate::model::source::ArchiveKind;
     let ctx = Ctx::default();
-    for name in ["photo.gif", "scan.tiff", "icon.ico"] {
+    for name in ["scan.tiff", "icon.ico"] {
         let mut app = test_app();
         install_fixture(&mut app, 0);
         let source = SourceRef::file(Path::new(name));
@@ -2888,33 +2888,6 @@ fn edit_rejects_read_only_formats_animated_media_and_archive_overwrite() {
             "{name} should explain the writable formats"
         );
     }
-
-    let mut app = test_app();
-    install_fixture(&mut app, 0);
-    let pixels = Arc::new(RgbaImage::new(2, 2));
-    let animated = Arc::new(model::LoadedMedia {
-        source: SourceRef::file(Path::new("still.png")),
-        frames: (0..2)
-            .map(|_| model::MediaFrame {
-                pixels: Arc::clone(&pixels),
-                delay: Duration::ZERO,
-            })
-            .collect(),
-        loop_mode: model::LoopMode::Once,
-    });
-    app.selected = Some(animated.source.clone());
-    app.displayed = Some(animated.source.clone());
-    app.current_file = Some(animated.source.clone());
-    app.media = Some(animated);
-    app.request_edit(false, &ctx);
-    assert!(!app.editing());
-    assert_eq!(
-        app.feedback
-            .notice
-            .as_ref()
-            .map(|notice| notice.text.as_str()),
-        Some(app.text().edit_single_frame)
-    );
 
     let mut app = editing_fixture();
     let archive = SourceRef::Archive {
@@ -2945,7 +2918,7 @@ fn edit_rejects_read_only_formats_animated_media_and_archive_overwrite() {
         SourceRef::Archive { name, .. } => *name = "page.gif".into(),
         SourceRef::File(_) => unreachable!(),
     }
-    assert_eq!(editable_format(&gif), None);
+    assert_eq!(editable_format(&gif), Some(export::ExportFormat::Gif));
     assert_eq!(
         editable_format(&SourceRef::file(Path::new("scan.tiff"))),
         None
@@ -3102,8 +3075,10 @@ fn enter_never_confirms_an_overwrite_but_tab_and_space_do() {
     ] {
         assert_eq!(confirm_key_action(Key::Enter, modifiers), None);
     }
+    let directory = tempfile::tempdir().unwrap();
     let ctx = Ctx::default();
     let mut app = editing_fixture();
+    app.edit_ui.as_mut().unwrap().source = SourceRef::file(&directory.path().join("fixture.png"));
     app.request_save_overwrite(&ctx);
     assert!(app.save_confirm().is_some());
     // Cancel is preselected, so even Enter after Tab writes nothing.
@@ -3115,6 +3090,92 @@ fn enter_never_confirms_an_overwrite_but_tab_and_space_do() {
     app.key_pressed(Key::Space, Modifiers::NONE, false, &ctx);
     assert!(app.save_confirm().is_none());
     assert!(app.edit_ui.as_ref().unwrap().saving.is_some());
+    wait_until(|| {
+        app.poll_save(&ctx);
+        !app.editing()
+    });
+    assert!(directory.path().join("fixture.png").exists());
+}
+
+#[test]
+fn animated_gif_edits_reach_every_frame_and_exit_restores_the_animation() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("a.gif");
+    let frame = |tag: u8| {
+        RgbaImage::from_fn(6, 4, |x, y| {
+            image::Rgba([tag, (x * 10) as u8, (y * 10) as u8, 255])
+        })
+    };
+    let frames = [frame(1), frame(2), frame(3)];
+    let write = |path: &Path| {
+        export::atomic_write_with(path, |file| {
+            let sources: Vec<_> = frames.iter().collect();
+            gif_export::encode(file, 3, model::LoopMode::Infinite, &sources, |index| {
+                Ok((frames[index].clone(), Duration::from_millis(200)))
+            })
+        })
+        .unwrap()
+    };
+    write(&path);
+    let original = std::fs::read(&path).unwrap();
+    let ctx = Ctx::default();
+    let mut app = test_app();
+    app.open_path(path.clone(), &ctx);
+    finish_load(&mut app, &ctx);
+    assert!(app.has_animation());
+
+    app.request_edit(false, &ctx);
+    assert!(app.editing());
+    assert_eq!(app.edit_frames(), 3);
+    app.apply_edit_op(edit::EditOp::RotateCw, &ctx);
+    app.step_edit_frame(false, &ctx);
+    let edit = app.edit_ui.as_ref().unwrap();
+    assert_eq!(edit.frame, 2, "stepping wraps");
+    assert_eq!(
+        **edit.session.preview(),
+        model::rotate_image(&frames[2], true)
+    );
+    app.tick(&ctx);
+    assert!(
+        !app.busy(),
+        "the paused animation asks for nothing while editing"
+    );
+
+    app.exit_edit(&ctx);
+    assert!(app.has_animation(), "leaving without saving restores it");
+    assert_eq!(app.frame, 0);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    app.request_edit(false, &ctx);
+    app.apply_edit_op(edit::EditOp::FlipHorizontal, &ctx);
+    app.apply_edit_op(
+        edit::EditOp::Crop(edit::PixelRect {
+            x: 1,
+            y: 1,
+            w: 3,
+            h: 2,
+        }),
+        &ctx,
+    );
+    app.request_save_overwrite(&ctx);
+    assert_eq!(
+        app.save_confirm().unwrap().format,
+        export::ExportFormat::Gif
+    );
+    app.confirm_save(&ctx);
+    wait_until(|| {
+        app.poll_save(&ctx);
+        !app.editing()
+    });
+    let saved = model::load_media(&path, &AtomicBool::new(false)).unwrap();
+    assert_eq!(saved.loop_mode, model::LoopMode::Infinite);
+    assert_eq!(saved.frames.len(), 3);
+    for (saved, source) in saved.frames.iter().zip(&frames) {
+        let flipped = image::imageops::flip_horizontal(source);
+        let expected = image::imageops::crop_imm(&flipped, 1, 1, 3, 2).to_image();
+        assert_eq!(*saved.pixels, expected);
+        assert_eq!(saved.delay, Duration::from_millis(200));
+    }
 }
 
 #[test]
@@ -3315,23 +3376,23 @@ fn indeterminate_progress_span_stays_inside_its_track() {
 #[test]
 fn save_warnings_cover_metadata_undo_and_format_risks() {
     for catalog in [&ui_text::EN, &ui_text::ZH, &ui_text::JA] {
-        let overwrite = save_warning_rows(catalog, export::ExportFormat::Jpeg, true, true);
+        let overwrite = save_warning_rows(catalog, export::ExportFormat::Jpeg, true, true, false);
         assert_eq!(overwrite.len(), 3);
         assert_eq!(overwrite[0], catalog.save_confirm_warning);
         assert_eq!(overwrite[1], catalog.save_confirm_irreversible);
         assert_eq!(overwrite[2], catalog.save_confirm_transparency);
 
-        let copy = save_warning_rows(catalog, export::ExportFormat::Webp, false, true);
+        let copy = save_warning_rows(catalog, export::ExportFormat::Webp, false, true, false);
         assert_eq!(copy, vec![catalog.save_confirm_webp]);
 
         assert!(
-            save_warning_rows(catalog, export::ExportFormat::Png, false, true).is_empty(),
+            save_warning_rows(catalog, export::ExportFormat::Png, false, true, false).is_empty(),
             "a plain copy has no overwrite or format-specific warning to show"
         );
     }
     assert_ne!(
-        save_warning_rows(&ui_text::EN, export::ExportFormat::Png, true, false),
-        save_warning_rows(&ui_text::ZH, export::ExportFormat::Png, true, false)
+        save_warning_rows(&ui_text::EN, export::ExportFormat::Png, true, false, false),
+        save_warning_rows(&ui_text::ZH, export::ExportFormat::Png, true, false, false)
     );
 }
 
@@ -3398,22 +3459,18 @@ fn opening_another_file_cancels_the_pending_edit_and_restores_the_mode() {
 #[test]
 fn save_as_risks_are_decided_before_starting_a_worker() {
     let text = &ui_text::EN;
-    assert_eq!(
-        save_risk_reason(text, export::ExportFormat::Webp, false),
-        Some(text.save_confirm_webp)
-    );
-    assert_eq!(
-        save_risk_reason(text, export::ExportFormat::Jpeg, true),
-        Some(text.save_confirm_transparency)
-    );
-    assert_eq!(
-        save_risk_reason(text, export::ExportFormat::Jpeg, false),
-        None
-    );
-    assert_eq!(
-        save_risk_reason(text, export::ExportFormat::Png, true),
-        None
-    );
+    use export::ExportFormat::{Gif, Jpeg, Png, Webp};
+    for (format, transparent, animated, expected) in [
+        (Webp, false, false, vec![text.save_confirm_webp]),
+        (Jpeg, true, false, vec![text.save_confirm_transparency]),
+        (Jpeg, false, false, vec![]),
+        (Png, true, false, vec![]),
+        (Png, true, true, vec![text.save_confirm_one_frame]),
+        (Gif, false, true, vec![text.save_confirm_gif]),
+        (Gif, false, false, vec![text.save_confirm_gif]),
+    ] {
+        assert_eq!(save_risks(text, format, transparent, animated), expected);
+    }
 }
 
 #[test]
@@ -3726,7 +3783,8 @@ fn cancelling_a_committed_pending_edit_rebuilds_the_book_view() {
             .collect(),
         loop_mode: model::LoopMode::Once,
     }));
-    app.selected = Some(source.clone());
+    // The user moved on while the page was loading.
+    app.selected = Some(SourceRef::file(Path::new("other.png")));
     app.displayed = Some(source.clone());
     app.current_file = Some(source.clone());
     app.display_mode = ReadingMode::Single;

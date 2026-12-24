@@ -19,7 +19,7 @@ use image::RgbaImage;
 
 use crate::{
     comic::{ComicLayout, comic_layout},
-    edit, export,
+    edit, export, gif_export,
     host::{Command, Ctx, Cursor, Key, Modifiers, PickPurpose, Pos2, Rect, Vec2, vec2},
     model::{
         self, DecodePurpose,
@@ -70,6 +70,7 @@ enum Action {
     ToggleMode,
     WideToggle,
     Edit,
+    Collage,
     UndoEdit,
     FlipHorizontal,
     FlipVertical,
@@ -131,6 +132,7 @@ fn key_action(key: Key, modifiers: Modifiers) -> Option<Action> {
         Key::M if !modifiers.shift => Some(Action::ToggleMode),
         Key::W if !modifiers.shift => Some(Action::WideToggle),
         Key::C if !modifiers.shift => Some(Action::Edit),
+        Key::G if !modifiers.shift => Some(Action::Collage),
         Key::X if !modifiers.shift => Some(Action::FlipHorizontal),
         Key::Y if !modifiers.shift => Some(Action::FlipVertical),
         Key::Enter => Some(Action::CropApply),
@@ -144,6 +146,7 @@ fn action_allows_repeat(action: Action) -> bool {
         Action::ToggleMode
             | Action::WideToggle
             | Action::Edit
+            | Action::Collage
             | Action::UndoEdit
             | Action::FlipHorizontal
             | Action::FlipVertical
@@ -645,6 +648,10 @@ struct EditUi {
     original_media: Arc<model::LoadedMedia>,
     original_tiled: Option<Arc<TiledFrame>>,
     original_rotation: Rotation,
+    original_playback: Option<Playback>,
+    /// Which frame of an animation is shown; edits apply to all of them.
+    frame: usize,
+    original_frame: usize,
     restore_mode: Option<ReadingMode>,
     crop: Option<CropState>,
     confirm: Option<SaveConfirm>,
@@ -676,6 +683,7 @@ fn format_label(format: export::ExportFormat) -> &'static str {
         export::ExportFormat::Jpeg => "JPEG",
         export::ExportFormat::Webp => "WebP",
         export::ExportFormat::Bmp => "BMP",
+        export::ExportFormat::Gif => "GIF",
     }
 }
 
@@ -742,16 +750,45 @@ fn same_save_target(a: &Path, b: &Path) -> bool {
 }
 
 /// Save As risks shown before the worker starts, so the user can still cancel.
-fn save_risk_reason(
+fn save_risks(
     text: &ui_text::Catalog,
     format: export::ExportFormat,
     transparent: bool,
-) -> Option<&'static str> {
+    animated: bool,
+) -> Vec<&'static str> {
+    let mut risks = Vec::new();
     match format {
-        export::ExportFormat::Webp => Some(text.save_confirm_webp),
-        export::ExportFormat::Jpeg if transparent => Some(text.save_confirm_transparency),
-        _ => None,
+        export::ExportFormat::Webp => risks.push(text.save_confirm_webp),
+        export::ExportFormat::Jpeg if transparent => risks.push(text.save_confirm_transparency),
+        export::ExportFormat::Gif => risks.push(text.save_confirm_gif),
+        _ => {}
     }
+    if animated && format != export::ExportFormat::Gif {
+        risks.push(text.save_confirm_one_frame);
+    }
+    risks
+}
+
+/// Repeats the edits on every frame, one at a time.
+fn save_animation(
+    path: &Path,
+    media: &model::LoadedMedia,
+    recipe: &edit::Recipe,
+) -> Result<(), export::ExportError> {
+    let sources: Vec<_> = media
+        .frames
+        .iter()
+        .map(|frame| frame.pixels.as_ref())
+        .collect();
+    export::atomic_write_with(path, |file| {
+        gif_export::encode(file, sources.len(), media.loop_mode, &sources, |index| {
+            let frame = &media.frames[index];
+            Ok((
+                Arc::unwrap_or_clone(recipe.bake(&frame.pixels)),
+                frame.delay,
+            ))
+        })
+    })
 }
 
 fn screen_rect([x, y, w, h]: [f32; 4]) -> Rect {
@@ -839,15 +876,18 @@ fn save_warning_rows(
     format: export::ExportFormat,
     overwrite: bool,
     transparent: bool,
+    animated: bool,
 ) -> Vec<&'static str> {
     let mut rows = Vec::new();
     if overwrite {
-        rows.push(text.save_confirm_warning);
+        rows.push(if format == export::ExportFormat::Gif {
+            text.save_confirm_warning_gif
+        } else {
+            text.save_confirm_warning
+        });
         rows.push(text.save_confirm_irreversible);
     }
-    if let Some(reason) = save_risk_reason(text, format, transparent) {
-        rows.push(reason);
-    }
+    rows.extend(save_risks(text, format, transparent, animated));
     rows
 }
 
@@ -1471,6 +1511,7 @@ struct Oxeye {
     pointer: Option<Pos2>,
     opening: Option<Opening>,
     confirm_control: usize,
+    collage: collage_mode::Collage,
 }
 
 impl Oxeye {
@@ -1553,6 +1594,7 @@ impl Oxeye {
             pointer: None,
             opening: None,
             confirm_control: CONFIRM_CANCEL,
+            collage: collage_mode::Collage::default(),
             close_state: CloseState::default(),
             save_revision: 0,
             saves: Arc::new(Mutex::new(SaveQueue::default())),
@@ -3019,8 +3061,9 @@ impl Oxeye {
         self.set_feedback(FeedbackKind::Success, message.to_owned(), ctx);
     }
 
+    /// Editing or arranging a collage: browsing is off either way.
     fn editing(&self) -> bool {
-        self.edit_ui.is_some()
+        self.edit_ui.is_some() || self.collage.open
     }
 
     fn request_edit(&mut self, crop: bool, ctx: &Ctx) {
@@ -3076,18 +3119,10 @@ impl Oxeye {
                 .find(|page| page.media.source == source)
                 .map(|page| page.media.clone())
         };
-        let Some(target_media) = target_media else {
+        if target_media.is_none() {
             self.set_feedback(
                 FeedbackKind::Error,
                 self.text().edit_source_mismatch.to_owned(),
-                ctx,
-            );
-            return;
-        };
-        if target_media.frames.len() != 1 || target_media.loop_mode != model::LoopMode::Once {
-            self.set_feedback(
-                FeedbackKind::Error,
-                self.text().edit_single_frame.to_owned(),
                 ctx,
             );
             return;
@@ -3126,7 +3161,12 @@ impl Oxeye {
         if media.source != source {
             return;
         }
-        let Some(frame) = media.frames.first().map(|frame| Arc::clone(&frame.pixels)) else {
+        let index = self.frame.min(media.frames.len().saturating_sub(1));
+        let Some(frame) = media
+            .frames
+            .get(index)
+            .map(|frame| Arc::clone(&frame.pixels))
+        else {
             return;
         };
         let session = match edit::EditSession::start(frame, rotation.displayed) {
@@ -3147,6 +3187,11 @@ impl Oxeye {
             original_media: media,
             original_tiled: self.tiled.clone(),
             original_rotation: rotation,
+            // The preview has a single frame; the clock would keep asking for
+            // the others.
+            original_playback: self.playback.take(),
+            frame: index,
+            original_frame: index,
             restore_mode: restore,
             crop: None,
             confirm: None,
@@ -3255,6 +3300,32 @@ impl Oxeye {
         }
     }
 
+    /// How many frames the edited file has.
+    fn edit_frames(&self) -> usize {
+        self.edit_ui
+            .as_ref()
+            .map_or(0, |edit| edit.original_media.frames.len())
+    }
+
+    /// Shows the neighbouring frame under the current edits, wrapping around.
+    fn step_edit_frame(&mut self, forward: bool, ctx: &Ctx) {
+        let count = self.edit_frames();
+        let Some(edit) = self
+            .edit_ui
+            .as_mut()
+            .filter(|edit| edit.confirm.is_none() && edit.saving.is_none())
+        else {
+            return;
+        };
+        if count < 2 {
+            return;
+        }
+        edit.frame = (edit.frame + if forward { 1 } else { count - 1 }) % count;
+        let frame = Arc::clone(&edit.original_media.frames[edit.frame].pixels);
+        edit.session.show_frame(frame);
+        self.commit_edit_preview(ctx);
+    }
+
     fn undo_edit(&mut self, ctx: &Ctx) {
         let undone = self.edit_ui.as_mut().is_some_and(|edit| {
             edit.confirm.is_none() && edit.saving.is_none() && edit.session.undo()
@@ -3294,7 +3365,8 @@ impl Oxeye {
         self.media = Some(edit.original_media);
         self.tiled = edit.original_tiled;
         self.other_pages.clear();
-        self.frame = 0;
+        self.frame = edit.original_frame;
+        self.playback = edit.original_playback;
         self.selected = Some(source.clone());
         self.displayed = Some(source.clone());
         self.current_file = Some(source.clone());
@@ -3364,7 +3436,8 @@ impl Oxeye {
             .as_mut()
             .and_then(|edit| edit.crop.take())
             .map(|crop| crop.rect);
-        if let Some(rect) = rect {
+        // Selecting everything is not an edit.
+        if let Some(rect) = rect.filter(|rect| (rect.w, rect.h) != self.dimensions) {
             self.apply_edit_op(edit::EditOp::Crop(rect), ctx);
         }
     }
@@ -3447,6 +3520,10 @@ impl Oxeye {
     /// The answer to [`Command::PickSave`]. The dialog does not block the
     /// window, so the session may have changed since it opened.
     pub fn save_as_picked(&mut self, path: PathBuf, ctx: &Ctx) {
+        if self.collage.open {
+            self.save_collage_to(path, ctx);
+            return;
+        }
         let Some(edit) = self
             .edit_ui
             .as_ref()
@@ -3478,7 +3555,8 @@ impl Oxeye {
             .edit_ui
             .as_ref()
             .is_some_and(|edit| export::has_transparency(edit.session.preview()));
-        if save_risk_reason(self.text(), format, transparent).is_some() {
+        let animated = self.edit_frames() > 1;
+        if !save_risks(self.text(), format, transparent, animated).is_empty() {
             self.ask_before_save(path, format, false);
             return;
         }
@@ -3508,12 +3586,18 @@ impl Oxeye {
         }
         let pixels = Arc::clone(edit.session.preview());
         let quality = edit.quality;
+        let animation = (format == export::ExportFormat::Gif
+            && edit.original_media.frames.len() > 1)
+            .then(|| (Arc::clone(&edit.original_media), edit.session.recipe()));
         let (sender, receiver) = mpsc::channel();
         let repaint = ctx.clone();
         let target = path.clone();
         std::thread::spawn(move || {
-            let result = export::atomic_write(&target, &pixels, format, quality)
-                .map_err(|error| error.to_string());
+            let result = match animation {
+                Some((media, recipe)) => save_animation(&target, &media, &recipe),
+                None => export::atomic_write(&target, &pixels, format, quality),
+            }
+            .map_err(|error| error.to_string());
             let _ = sender.send(result);
             repaint.request_repaint();
         });
@@ -3598,6 +3682,12 @@ impl Oxeye {
     }
 
     fn perform(&mut self, action: Action, viewport: Rect, ctx: &Ctx) {
+        // The hidden picture must not change behind the collage.
+        if self.collage.open
+            && !matches!(action, Action::Collage | Action::Fullscreen | Action::Close)
+        {
+            return;
+        }
         if self.editing()
             && matches!(
                 action,
@@ -3718,6 +3808,7 @@ impl Oxeye {
                     self.request_edit(true, ctx);
                 }
             }
+            Action::Collage => self.toggle_collage(ctx),
             Action::UndoEdit => self.undo_edit(ctx),
             Action::FlipHorizontal => {
                 self.apply_edit_op(edit::EditOp::FlipHorizontal, ctx);
@@ -3752,6 +3843,10 @@ impl Oxeye {
                 self.perform_confirm_key(action, ctx);
                 ctx.request_repaint();
             }
+            return;
+        }
+        if self.collage.open && self.collage_key(key, modifiers, repeat, ctx) {
+            ctx.request_repaint();
             return;
         }
         if let Some(action) = key_action(key, modifiers)
@@ -3838,6 +3933,10 @@ impl Oxeye {
     }
 
     pub fn canvas_wheel(&mut self, pos: Pos2, points: f32, ctx: &Ctx) {
+        if self.collage.open {
+            self.collage_wheel(pos, (points * 0.005).clamp(-1., 1.).exp(), ctx);
+            return;
+        }
         if self.tiled.is_none() || points == 0. {
             return;
         }
@@ -3852,6 +3951,10 @@ impl Oxeye {
     }
 
     pub fn canvas_press(&mut self, pos: Pos2, clicks: usize, ctx: &Ctx) {
+        if self.collage.open {
+            self.collage_press(pos, clicks, ctx);
+            return;
+        }
         if self.tiled.is_none() {
             return;
         }
@@ -3887,6 +3990,7 @@ impl Oxeye {
             }
             return;
         }
+        self.collage_moved(pos, pressed, ctx);
         let Some(mut press) = self.canvas_press else {
             return;
         };
@@ -3910,6 +4014,7 @@ impl Oxeye {
 
     /// `strip` is the release position inside the strip, if it is there.
     pub fn pointer_released(&mut self, strip: Option<f32>, ctx: &Ctx) {
+        self.collage_released();
         if self.canvas_press.take().is_some() {
             if let Some(crop) = self.edit_ui.as_mut().and_then(|edit| edit.crop.as_mut()) {
                 crop.drag = None;
@@ -3941,6 +4046,10 @@ impl Oxeye {
     }
 
     fn strip_clicked(&mut self, source: SourceRef, ctx: &Ctx) {
+        if self.collage.open {
+            self.fill_collage_cell(self.collage.active, source, ctx);
+            return;
+        }
         self.load(ctx, source, false);
     }
 
@@ -4042,10 +4151,11 @@ impl Oxeye {
     }
 
     fn canvas_cursor(&self, ctx: &Ctx) -> Option<Cursor> {
-        let dragging = self.canvas_press.is_some_and(|press| press.moved);
-        if self.tiled.is_none() {
-            return None;
+        if self.collage.open {
+            return self.collage_dragging().then_some(Cursor::Grabbing);
         }
+        self.tiled.as_ref()?;
+        let dragging = self.canvas_press.is_some_and(|press| press.moved);
         if dragging {
             return Some(Cursor::Grabbing);
         }
@@ -4092,6 +4202,7 @@ impl Oxeye {
         self.advance_frames(ctx);
         self.resolve_pending_edit(ctx);
         self.poll_save(ctx);
+        self.poll_collage(ctx);
         self.fill_cached_dimensions();
         self.tick(ctx);
         self.sync_prefetch(ctx);
@@ -4105,7 +4216,11 @@ impl Oxeye {
     pub fn picked_open(&mut self, purpose: PickPurpose, path: PathBuf, ctx: &Ctx) {
         match purpose {
             PickPurpose::Open => self.drop_file(path, ctx),
-            PickPurpose::CollageCell(_) => {}
+            PickPurpose::CollageCell(index) => {
+                if self.collage.open {
+                    self.add_collage_file(index, path, ctx);
+                }
+            }
         }
     }
 
@@ -4113,7 +4228,7 @@ impl Oxeye {
     fn badge(&self) -> Option<(String, BadgeTone)> {
         // While cropping it would sit on the corner handles, and the crop frame
         // already says the app is in edit mode.
-        if self.tiled.is_none() || self.crop_active() {
+        if self.tiled.is_none() || self.crop_active() || self.collage.open {
             return None;
         }
         let text = self.text();
@@ -4149,6 +4264,10 @@ impl Oxeye {
     }
 
     pub fn drop_file(&mut self, path: PathBuf, ctx: &Ctx) {
+        if self.collage.open {
+            self.add_collage_file(self.collage.active, path, ctx);
+            return;
+        }
         if self.settings_draft.is_none() && !self.editing() {
             self.request_open(path, ctx);
         }
@@ -4180,6 +4299,7 @@ impl Oxeye {
             .edit_ui
             .as_ref()
             .is_some_and(|edit| edit.saving.is_some())
+            && !self.collage.saving
         {
             return false;
         }
@@ -4276,6 +4396,9 @@ impl Oxeye {
     }
 
     fn status_text(&self) -> String {
+        if self.collage.open {
+            return self.collage_status();
+        }
         let name = self.selected.as_ref().map(source_label).unwrap_or_default();
         let text = self.text();
         if self.selected.is_some() && self.selected != self.displayed && !self.busy() {
@@ -4348,9 +4471,6 @@ impl Oxeye {
             && self.displayed.as_ref() == Some(&pending.source)
             && self.display_mode == ReadingMode::Single
             && self.other_pages.is_empty()
-            && self.media.as_ref().is_some_and(|media| {
-                media.frames.len() == 1 && media.loop_mode == model::LoopMode::Once
-            })
             && editable_format(&pending.source).is_some();
         if !source_ready {
             self.cancel_pending_edit(ctx);
@@ -4375,6 +4495,7 @@ impl Drop for Oxeye {
     }
 }
 
+mod collage_mode;
 #[cfg(test)]
 mod tests;
 mod ui;

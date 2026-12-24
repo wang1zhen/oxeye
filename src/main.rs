@@ -7,9 +7,11 @@
 )]
 
 mod app;
+mod collage;
 mod comic;
 mod edit;
 mod export;
+mod gif_export;
 mod host;
 mod model;
 mod navigation;

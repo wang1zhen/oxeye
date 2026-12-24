@@ -1,18 +1,20 @@
 //! Format detection, image encoding and atomic overwrite for the editable formats.
 //!
-//! Pure logic: no egui/eframe. Encoders are chosen explicitly so JPEG quality can be
+//! Pure logic without any UI. Encoders are chosen explicitly so JPEG quality can be
 //! controlled and so the lossy/lossless behavior of every format is visible at the call site.
 //!
 //! Known limits (deliberate, see the 0.3.0 plan):
 //! - WebP can only be written **lossless** by `image` 0.25.10, so photographic sources may grow.
 //! - JPEG has no alpha; `JpegEncoder::encode_image` drops it while encoding.
 //! - BMP keeps RGBA8 as a 32-bit BITMAPV4 (BGRA + alpha mask), so alpha survives a round trip.
-//! - Metadata (EXIF/ICC/XMP) and animation are never carried over.
+//! - Metadata (EXIF/ICC/XMP) is never carried over.
+//! - A still GIF keeps at most 255 exact colours and one-bit transparency.
 
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
+use std::time::Duration;
 
 use image::codecs::bmp::BmpEncoder;
 use image::codecs::jpeg::JpegEncoder;
@@ -20,7 +22,7 @@ use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::{ExtendedColorType, ImageEncoder, ImageError, RgbaImage};
 
-use crate::model::{MAX_DECODED_BYTES, MAX_SOURCE_SIDE};
+use crate::model::{LoopMode, MAX_DECODED_BYTES, MAX_SOURCE_SIDE};
 
 /// Default JPEG quality for overwrite/Save As.
 pub const JPEG_QUALITY_DEFAULT: u8 = 90;
@@ -29,13 +31,15 @@ pub const JPEG_QUALITY_MIN: u8 = 40;
 /// Highest JPEG quality offered by the UI.
 pub const JPEG_QUALITY_MAX: u8 = 100;
 
-/// Writable image formats. GIF/TIFF/ICO stay read-only and map to `None`.
+/// Writable image formats. TIFF/ICO stay read-only and map to `None`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportFormat {
     Png,
     Jpeg,
     Webp,
     Bmp,
+    /// One frame here; `gif_export` writes animations.
+    Gif,
 }
 
 impl ExportFormat {
@@ -46,6 +50,7 @@ impl ExportFormat {
             Self::Jpeg => "jpg",
             Self::Webp => "webp",
             Self::Bmp => "bmp",
+            Self::Gif => "gif",
         }
     }
 }
@@ -102,12 +107,13 @@ pub fn format_for_path(path: &Path) -> Option<ExportFormat> {
         "jpg" | "jpeg" => Some(ExportFormat::Jpeg),
         "webp" => Some(ExportFormat::Webp),
         "bmp" => Some(ExportFormat::Bmp),
+        "gif" => Some(ExportFormat::Gif),
         _ => None,
     }
 }
 
 /// Save As prefill: the original stem plus the canonical extension of its format.
-/// Read-only sources (GIF/TIFF/ICO/CBZ/...) have no writable format, so they default to `png`.
+/// Read-only sources (TIFF/ICO/CBZ/...) have no writable format, so they default to `png`.
 pub fn default_file_name(source_name: &str) -> String {
     let path = Path::new(source_name);
     let stem = path
@@ -180,6 +186,11 @@ pub fn encode_to(
             let mut encoder = BmpEncoder::new(&mut *w);
             encoder.encode(img.as_raw(), width, height, ExtendedColorType::Rgba8)?;
         }
+        ExportFormat::Gif => {
+            crate::gif_export::encode(&mut *w, 1, LoopMode::Once, &[img], |_| {
+                Ok((img.clone(), Duration::ZERO))
+            })?;
+        }
     }
     w.flush()?;
     Ok(())
@@ -201,6 +212,16 @@ pub fn atomic_write(
     fmt: ExportFormat,
     quality: u8,
 ) -> Result<(), ExportError> {
+    // Validate before creating the temp file: a bad image leaves no filesystem trace at all.
+    validate(img)?;
+    atomic_write_with(path, |file| encode_to(file, img, fmt, quality))
+}
+
+/// The transaction of [`atomic_write`] around any encoder.
+pub fn atomic_write_with(
+    path: &Path,
+    encode: impl FnOnce(&mut io::BufWriter<&mut fs::File>) -> Result<(), ExportError>,
+) -> Result<(), ExportError> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -208,8 +229,6 @@ pub fn atomic_write(
     if !parent.is_dir() {
         return Err(ExportError::MissingParent);
     }
-    // Validate before creating the temp file: a bad image leaves no filesystem trace at all.
-    validate(img)?;
 
     // symlink_metadata: a symlink must be rejected even when its target is a regular file.
     let existing = match fs::symlink_metadata(path) {
@@ -224,7 +243,10 @@ pub fn atomic_write(
     }
 
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    encode_to(&mut temp, img, fmt, quality)?;
+    let mut writer = io::BufWriter::new(temp.as_file_mut());
+    encode(&mut writer)?;
+    writer.flush()?;
+    drop(writer);
     temp.as_file().sync_all()?;
     if let Some(metadata) = existing {
         fs::set_permissions(temp.path(), metadata.permissions())?;
@@ -317,7 +339,8 @@ mod tests {
             Some(ExportFormat::Webp)
         );
         assert_eq!(format_for_path(Path::new("a.bmp")), Some(ExportFormat::Bmp));
-        assert_eq!(format_for_path(Path::new("a.gif")), None);
+        assert_eq!(format_for_path(Path::new("a.GIF")), Some(ExportFormat::Gif));
+        assert_eq!(format_for_path(Path::new("a.tiff")), None);
         assert_eq!(format_for_path(Path::new("a.png.txt")), None);
         assert_eq!(format_for_path(Path::new("no_extension")), None);
     }
@@ -331,7 +354,8 @@ mod tests {
         assert_eq!(default_file_name("art.bmp"), "art.bmp");
         // Read-only or archive sources default to PNG.
         assert_eq!(default_file_name("book.cbz"), "book.png");
-        assert_eq!(default_file_name("anim.gif"), "anim.png");
+        assert_eq!(default_file_name("anim.gif"), "anim.gif");
+        assert_eq!(default_file_name("scan.tiff"), "scan.png");
         assert_eq!(default_file_name("no_extension"), "no_extension.png");
     }
 

@@ -3166,6 +3166,8 @@ mod tests {
             Some(a.clone()),
             vec![Arc::clone(&displayed)],
         );
+        // An allowed worker could refill the cache before the assertions.
+        prefetcher.set_allowed(false);
         prefetcher.set_purpose(DecodePurpose::Still);
         assert_eq!(prefetcher.stats().entries, 0);
         assert_eq!(prefetcher.stats().bytes, 0);
@@ -3177,7 +3179,6 @@ mod tests {
         );
         assert!(Arc::ptr_eq(&state.displayed[0], &displayed));
         drop(state);
-        prefetcher.set_allowed(false);
         let still = prefetcher
             .load(&b, &AtomicBool::new(false))
             .expect("still load");

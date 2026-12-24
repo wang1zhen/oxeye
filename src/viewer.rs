@@ -1,4 +1,4 @@
-//! Tile layout, projection, and playback math shared by the egui UI.
+//! Tile layout, projection, and playback math without any UI.
 //!
 //! No windowing or GPU types live here: tiles carry RGBA bytes and the UI turns
 //! them into textures. Core edges are snapped together and gutters supply

@@ -57,8 +57,32 @@ pub enum EditError {
 /// RSS cap: textures, the viewer's frame and encoders add on top.
 pub struct EditSession {
     base: Arc<RgbaImage>,
+    /// Quarter turns baked into `base`.
+    turns: u8,
     ops: Vec<EditOp>,
     preview: Arc<RgbaImage>,
+}
+
+/// Everything a session does to a frame, detached so a save worker can repeat
+/// it on every frame of an animation.
+pub struct Recipe {
+    turns: u8,
+    ops: Vec<EditOp>,
+}
+
+impl Recipe {
+    pub fn bake(&self, frame: &Arc<RgbaImage>) -> Arc<RgbaImage> {
+        replay(&turned(Arc::clone(frame), self.turns), &self.ops)
+    }
+}
+
+fn turned(frame: Arc<RgbaImage>, turns: u8) -> Arc<RgbaImage> {
+    match turns % 4 {
+        0 => frame,
+        1 => Arc::new(rotate_image(&frame, true)),
+        2 => Arc::new(image::imageops::rotate180(&*frame)),
+        _ => Arc::new(rotate_image(&frame, false)),
+    }
 }
 
 impl EditSession {
@@ -91,16 +115,11 @@ impl EditSession {
             Some(bytes) if bytes <= max_bytes => {}
             _ => return Err(oversize),
         }
-        let turns = displayed_rotation % 4;
-        let base = match turns {
-            0 => frame,
-            1 => Arc::new(rotate_image(&frame, true)),
-            2 => Arc::new(image::imageops::rotate180(&*frame)),
-            _ => Arc::new(rotate_image(&frame, false)),
-        };
+        let base = turned(frame, displayed_rotation);
         Ok(Self {
             preview: Arc::clone(&base),
             base,
+            turns: displayed_rotation % 4,
             ops: Vec::new(),
         })
     }
@@ -130,6 +149,19 @@ impl EditSession {
     /// Pixels after every recorded op, ready to be wrapped as a display frame.
     pub fn preview(&self) -> &Arc<RgbaImage> {
         &self.preview
+    }
+
+    /// Shows another frame of the same animation under the same edits.
+    pub fn show_frame(&mut self, frame: Arc<RgbaImage>) {
+        self.base = turned(frame, self.turns);
+        self.preview = replay(&self.base, &self.ops);
+    }
+
+    pub fn recipe(&self) -> Recipe {
+        Recipe {
+            turns: self.turns,
+            ops: self.ops.clone(),
+        }
     }
 
     /// Whether anything since `start` is unsaved.

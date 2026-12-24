@@ -16,7 +16,10 @@ use gpui::{
 };
 
 use super::*;
-use crate::thumb_ui::STRIP_HEIGHT;
+use crate::{
+    collage::{BACKGROUNDS, SHAPES, SIZES, TEMPLATES},
+    thumb_ui::STRIP_HEIGHT,
+};
 
 actions!(oxeye, [Quit]);
 
@@ -593,6 +596,12 @@ impl Shell {
                     .truncate(),
             )
             .child(
+                button("collage-mode", text.collage, text.collage_tooltip)
+                    .active(app.collage.open)
+                    .enabled(app.edit_ui.is_none())
+                    .on(palette, cx, |app, ctx| app.toggle_collage(ctx)),
+            )
+            .child(
                 button("open", text.open, text.open_tooltip)
                     .on(palette, cx, |app, ctx| app.open(ctx)),
             )
@@ -723,7 +732,7 @@ impl Shell {
         let busy = !app.navigation.is_idle();
         let previous = footer_navigation_enabled(editing, busy || app.neighbor(false).is_some());
         let next = footer_navigation_enabled(editing, busy || app.neighbor(true).is_some());
-        let has_image = app.tiled.is_some();
+        let has_image = app.tiled.is_some() && !app.collage.open;
         let can_rotate = has_image && !app.loading_file;
         let playing = app.playing();
         let stats = app.cache_stats;
@@ -945,6 +954,25 @@ impl Shell {
                     button("flip-v", text.flip_v, text.flip_v_tooltip).enabled(ready),
                     Action::FlipVertical,
                 ))
+                .when(app.edit_frames() > 1, |tools| {
+                    tools
+                        .child(separator(palette))
+                        .child(
+                            button("frame-back", "◀", text.edit_frame_tooltip)
+                                .enabled(ready)
+                                .on(palette, cx, |app, ctx| app.step_edit_frame(false, ctx)),
+                        )
+                        .child(label(
+                            text.edit_frame(edit.frame + 1, app.edit_frames()),
+                            11.,
+                            palette.muted,
+                        ))
+                        .child(
+                            button("frame-forward", "▶", text.edit_frame_tooltip)
+                                .enabled(ready)
+                                .on(palette, cx, |app, ctx| app.step_edit_frame(true, ctx)),
+                        )
+                })
                 .child(separator(palette))
                 .child(perform(
                     button("undo", text.undo, text.undo_tooltip).enabled(ready && dirty),
@@ -975,8 +1003,222 @@ impl Shell {
         )
     }
 
+    fn collage_toolbar(&self, palette: Palette, cx: &Context<Self>) -> Option<AnyElement> {
+        let app = &self.app;
+        let collage = &app.collage;
+        if !collage.open {
+            return None;
+        }
+        let text = app.text();
+        let ready = !collage.saving;
+        let filled = ready && collage.cells[collage.active].source.is_some();
+        let stepper = |id: [&'static str; 2],
+                       name: &'static str,
+                       value: String,
+                       hint: &'static str,
+                       step: fn(&mut Oxeye, bool, &Ctx)| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(label(name, 11., palette.muted))
+                .child(
+                    button(id[0], "-", hint)
+                        .enabled(ready)
+                        .on(palette, cx, move |app, ctx| step(app, false, ctx)),
+                )
+                .child(label(value, 12., palette.text))
+                .child(
+                    button(id[1], "+", hint)
+                        .enabled(ready)
+                        .on(palette, cx, move |app, ctx| step(app, true, ctx)),
+                )
+        };
+        let layouts = TEMPLATES.into_iter().enumerate().map(|(index, columns)| {
+            let active = collage.columns == columns;
+            let color = if active {
+                palette.accent
+            } else {
+                palette.muted
+            };
+            // The label stays for screen readers; the picture is a tiny layout.
+            let glyph =
+                div()
+                    .w(px(24.))
+                    .h(px(18.))
+                    .flex()
+                    .gap(px(2.))
+                    .children(columns.iter().map(|rows| {
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .children((0..*rows).map(|_| div().flex_1().bg(color)))
+                    }));
+            button("layout", "", text.collage_layout_tooltip)
+                .nth(index)
+                .enabled(ready)
+                .active(active)
+                .on(palette, cx, move |app, ctx| {
+                    app.set_collage_columns(columns, ctx)
+                })
+                .px(px(5.))
+                .child(glyph)
+        });
+        let swatches = BACKGROUNDS
+            .into_iter()
+            .enumerate()
+            .map(|(index, [r, g, b])| {
+                let color = rgb(u32::from_be_bytes([0, r, g, b]));
+                button("background", "", text.collage_background_tooltip)
+                    .nth(index)
+                    .enabled(ready)
+                    .active(index == collage.background)
+                    .on(palette, cx, move |app, ctx| {
+                        app.collage.background = index;
+                        app.refresh_collage(ctx);
+                    })
+                    .min_w(px(22.))
+                    .w(px(22.))
+                    .h(px(22.))
+                    .px(px(0.))
+                    .child(div().size(px(14.)).rounded(px(3.)).bg(color))
+            });
+        let (across, down) = SHAPES[collage.shape];
+        let first = row()
+            .children(layouts)
+            .child(separator(palette))
+            .child(stepper(
+                ["columns-less", "columns-more"],
+                text.collage_columns,
+                collage.columns.len().to_string(),
+                text.collage_columns,
+                Oxeye::step_collage_columns,
+            ))
+            .child(stepper(
+                ["rows-less", "rows-more"],
+                text.collage_rows,
+                collage.columns[collage.active_column()].to_string(),
+                text.collage_rows_tooltip,
+                Oxeye::step_collage_rows,
+            ))
+            .child(separator(palette))
+            .child(stepper(
+                ["gap-less", "gap-more"],
+                text.collage_gap,
+                collage.gap.to_string(),
+                text.collage_gap,
+                Oxeye::step_collage_gap,
+            ))
+            .child(div().flex().gap(px(4.)).children(swatches));
+        let second = row()
+            .child(
+                button(
+                    "collage-fit",
+                    if collage.cells[collage.active].placement.fill {
+                        text.collage_fill
+                    } else {
+                        text.collage_fit
+                    },
+                    text.collage_fit_tooltip,
+                )
+                .enabled(filled)
+                .on(palette, cx, |app, ctx| {
+                    app.place_collage_cell(|place| place.fill = !place.fill, ctx)
+                }),
+            )
+            .child(
+                button(
+                    "collage-left",
+                    text.rotate_left,
+                    text.collage_rotate_tooltip,
+                )
+                .enabled(filled)
+                .on(palette, cx, |app, ctx| {
+                    app.place_collage_cell(|place| place.turn(false), ctx)
+                }),
+            )
+            .child(
+                button(
+                    "collage-right",
+                    text.rotate_right,
+                    text.collage_rotate_tooltip,
+                )
+                .enabled(filled)
+                .on(palette, cx, |app, ctx| {
+                    app.place_collage_cell(|place| place.turn(true), ctx)
+                }),
+            )
+            .child(
+                button(
+                    "collage-choose",
+                    text.collage_choose,
+                    text.collage_choose_tooltip,
+                )
+                .enabled(ready)
+                .on(palette, cx, |app, ctx| app.pick_collage_cell(ctx)),
+            )
+            .child(
+                button(
+                    "collage-clear",
+                    text.collage_clear,
+                    text.collage_clear_tooltip,
+                )
+                .enabled(filled)
+                .on(palette, cx, |app, ctx| app.clear_collage_cell(ctx)),
+            )
+            .child(separator(palette))
+            .child(
+                button(
+                    "collage-shape",
+                    format!("{across}:{down}"),
+                    text.collage_shape_tooltip,
+                )
+                .enabled(ready)
+                .on(palette, cx, |app, ctx| {
+                    app.collage.shape = (app.collage.shape + 1) % SHAPES.len();
+                    app.refresh_collage(ctx);
+                }),
+            )
+            .child(
+                button(
+                    "collage-size",
+                    format!("{} px", SIZES[collage.size]),
+                    text.collage_size_tooltip,
+                )
+                .enabled(ready)
+                .on(palette, cx, |app, ctx| {
+                    app.collage.size = (app.collage.size + 1) % SIZES.len();
+                    app.refresh_collage(ctx);
+                }),
+            )
+            .child(separator(palette))
+            .child(
+                button("collage-save", text.save_as, text.collage_save_tooltip)
+                    .enabled(ready)
+                    .on(palette, cx, |app, ctx| app.save_collage(ctx)),
+            )
+            .child(
+                button("collage-exit", text.edit_exit, text.collage_exit_tooltip)
+                    .enabled(ready)
+                    .on(palette, cx, |app, ctx| app.toggle_collage(ctx)),
+            );
+        Some(
+            bar(palette)
+                .border_b_1()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(first)
+                .child(second)
+                .child(label(text.collage_hint, 11., palette.muted))
+                .into_any_element(),
+        )
+    }
+
     fn strip_shown(&self) -> bool {
-        self.app.settings.thumbnails_visible && !self.app.editing()
+        self.app.settings.thumbnails_visible && self.app.edit_ui.is_none()
     }
 
     /// Brings thumbnail requests and their textures in line with the strip.
@@ -1006,8 +1248,13 @@ impl Shell {
             return None;
         }
         let app = &self.app;
-        let mut selected = app.displayed_paths();
-        if selected.is_empty() {
+        let mut selected = if app.collage.open {
+            let cells = app.collage.cells.iter().take(app.collage.count());
+            cells.filter_map(|cell| cell.source.clone()).collect()
+        } else {
+            app.displayed_paths()
+        };
+        if selected.is_empty() && !app.collage.open {
             selected.extend(app.selected.clone());
         }
         let height = STRIP_HEIGHT;
@@ -1176,6 +1423,9 @@ impl Shell {
     fn canvas_overlay(&self, palette: Palette) -> Option<AnyElement> {
         let app = &self.app;
         let text = app.text();
+        if app.collage.open {
+            return None;
+        }
         if app.tiled.is_none() && app.candidate.is_none() {
             let loading = app.loading_file || app.opening.is_some();
             let (title, subtitle) = if loading {
@@ -1233,6 +1483,10 @@ impl Shell {
             return;
         }
         let dpi = self.ctx.pixels_per_point();
+        if self.app.collage.open {
+            self.paint_collage(viewport, palette, dpi, window);
+            return;
+        }
         let app = &self.app;
         let (pages, dimensions, zoom, pan) = match &app.candidate {
             Some(candidate) => {
@@ -1284,8 +1538,18 @@ impl Shell {
             center.x as f64 - frame.dimensions.0 as f64 * scale as f64 / 2. + pan[0] as f64,
             center.y as f64 - frame.dimensions.1 as f64 * scale as f64 / 2. + pan[1] as f64,
         ];
+        let visible = [
+            viewport.min.x,
+            viewport.min.y,
+            viewport.max.x,
+            viewport.max.y,
+        ]
+        .map(f64::from);
         for (index, tile) in frame.tiles.iter().enumerate() {
             let projected = tile.geometry.project(origin, scale as f64, dpi as f64);
+            if !viewer::intersects(projected.core, visible) {
+                continue;
+            }
             let [left, top, right, bottom] = projected.core.map(|edge| edge as f32);
             let core = Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom))
                 .intersect(viewport);
@@ -1313,6 +1577,31 @@ impl Shell {
                     false,
                 );
             });
+        }
+    }
+
+    fn paint_collage(&mut self, viewport: Rect, palette: Palette, dpi: f32, window: &mut Window) {
+        let (view, _) = self.app.collage_view();
+        if let Some(preview) = self.app.collage.preview.clone() {
+            let scale = view.width() / preview.dimensions.0 as f32;
+            self.paint_tiles(&preview, viewport, scale, [0., 0.], dpi, window);
+        }
+        for (index, cell) in self.app.collage_cell_rects().into_iter().enumerate() {
+            let active = index == self.app.collage.active;
+            let empty = self.app.collage.cells[index].source.is_none();
+            if empty {
+                window.paint_quad(fill(to_pixels(cell), palette.surface.opacity(0.75)));
+            }
+            if active || empty {
+                let color = if active {
+                    palette.accent
+                } else {
+                    palette.border
+                };
+                let mut quad = outline(to_pixels(cell), color, gpui::BorderStyle::Solid);
+                quad.border_widths = px(if active { 2. } else { 1. }).into();
+                window.paint_quad(quad);
+            }
         }
     }
 
@@ -1559,6 +1848,7 @@ impl Shell {
             confirm.format,
             confirm.overwrite,
             jpeg && confirm.transparent,
+            app.edit_frames() > 1,
         );
         let path = &confirm.path;
         let name = path.file_name().map_or_else(
@@ -1674,7 +1964,7 @@ fn listen_for_pointer(entity: &Entity<Shell>, window: &mut Window) {
         shell.update(cx, |shell, cx| {
             let position = to_pos(event.position);
             let inside = shell.strip_shown() && shell.strip.contains(position);
-            let strip = inside.then(|| position.x - shell.strip.min.x);
+            let strip = inside.then_some(position.x - shell.strip.min.x);
             shell.app.pointer_released(strip, &shell.ctx);
             // Space and Enter go back to the viewer after a mouse click.
             let focus = shell.focus.clone();
@@ -1803,6 +2093,7 @@ impl Render for Shell {
             .children(self.notice_banner(palette, window, cx))
             .children(self.error_banner(palette, cx))
             .children(self.edit_toolbar(palette, cx))
+            .children(self.collage_toolbar(palette, cx))
             .child(self.canvas(palette, cx))
             .children(self.preview_strip(palette, cx))
             .child(self.footer(palette, cx))
