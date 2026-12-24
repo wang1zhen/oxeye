@@ -176,6 +176,9 @@ pub struct Catalog {
     pub save_failed: &'static str,
     pub close_again: &'static str,
     pub open_picker_title: &'static str,
+    pub copy_failed_prefix: &'static str,
+    pub dialog_failed_prefix: &'static str,
+    pub quit: &'static str,
 }
 
 pub static EN: Catalog = Catalog {
@@ -348,6 +351,9 @@ pub static EN: Catalog = Catalog {
     save_failed: "Applied, but not saved:",
     close_again: "Close again to exit without saving.",
     open_picker_title: "Open image or archive",
+    copy_failed_prefix: "Could not copy: ",
+    dialog_failed_prefix: "Could not open the file dialog: ",
+    quit: "Quit Oxeye",
 };
 
 pub static ZH: Catalog = Catalog {
@@ -520,6 +526,9 @@ pub static ZH: Catalog = Catalog {
     save_failed: "已应用，但未能保存：",
     close_again: "再次关闭即可不保存退出。",
     open_picker_title: "打开图片或压缩包",
+    copy_failed_prefix: "无法复制：",
+    dialog_failed_prefix: "无法打开文件对话框：",
+    quit: "退出 Oxeye",
 };
 
 pub static JA: Catalog = Catalog {
@@ -692,6 +701,9 @@ pub static JA: Catalog = Catalog {
     save_failed: "適用しましたが保存できませんでした：",
     close_again: "もう一度閉じると保存せず終了します。",
     open_picker_title: "画像またはアーカイブを開く",
+    copy_failed_prefix: "コピーできませんでした：",
+    dialog_failed_prefix: "ファイルダイアログを開けませんでした：",
+    quit: "Oxeye を終了",
 };
 
 /// `Automatic` is resolved before this is called; mapping it to English keeps

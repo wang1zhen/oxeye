@@ -776,7 +776,6 @@ fn matches_archive_fingerprint(source: &SourceRef, identity: (u64, SystemTime)) 
 /// fingerprint. This is the cheap length/mtime check the GPUI viewer uses
 /// before starting a background load, not content validation: a replacement
 /// that preserves both goes undetected.
-#[cfg(feature = "gpui-viewer")]
 pub(crate) fn archive_is_current(source: &SourceRef) -> bool {
     if !source.is_archive() {
         return true;
@@ -1948,7 +1947,6 @@ mod tests {
         assert!(catalog_for(&path).unwrap_err().contains("metadata"));
     }
 
-    #[cfg(feature = "gpui-viewer")]
     #[test]
     fn archive_is_current_compares_container_metadata_and_ignores_plain_files() {
         let dir = tempfile::tempdir().unwrap();
