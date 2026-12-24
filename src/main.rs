@@ -7,6 +7,7 @@
 )]
 
 mod app;
+mod avif;
 mod collage;
 mod comic;
 mod edit;
@@ -22,8 +23,10 @@ mod preload;
 mod progress;
 mod settings;
 mod spread_playback;
+mod text_field;
 mod thumb_ui;
 mod thumbnails;
+mod trash;
 mod ui_state;
 mod ui_text;
 mod viewer;

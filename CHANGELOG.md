@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0 — unreleased
+
+- Rename the shown file with `F2`. An existing file is never replaced, and the
+  name must keep a picture extension.
+- Move the shown file to the system trash with `Delete`, always after a
+  confirmation. The next picture is shown.
+- New setting "Sort folders by": name, newest, oldest, largest, or smallest.
+- Names with numbers now sort in counting order: `page2` before `page10`.
+- AVIF pictures open: 8, 10 and 12 bit, transparency, grids, rotation, colour
+  profiles, and HDR shown at normal brightness. They can be edited and saved in
+  another format. Animated AVIF shows its still picture.
+
 ## 0.5.0 — unreleased
 
 - Saved PNG, JPEG, and WebP files keep their colour profile, EXIF, and XMP. The

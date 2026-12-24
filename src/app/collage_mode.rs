@@ -272,7 +272,7 @@ impl Oxeye {
             Key::Space if !repeat => {
                 self.place_collage_cell(|place| place.fill = !place.fill, ctx);
             }
-            Key::Delete => self.clear_collage_cell(ctx),
+            Key::Delete | Key::Backspace => self.clear_collage_cell(ctx),
             Key::Plus | Key::Equals => {
                 self.place_collage_cell(|place| place.zoom_by(1.25), ctx);
             }

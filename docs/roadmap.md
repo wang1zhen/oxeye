@@ -22,15 +22,14 @@
 - JPEG turns, flips, and crops along the block grid rearrange the stored data
   without encoding it again.
 
+## Unreleased: 0.6.0
+
+- Rename and move to trash, natural name order, and sorting by date or size.
+- AVIF reading in pure Rust, without system libraries.
+
 ## Next
 
 Each milestone ships on its own, and later ones may be reordered.
-
-**0.6.0 — looking after a folder**
-
-- Move to trash, always with a confirmation, and rename.
-- Sort by name, date, or size.
-- Read AVIF, if a decoder fits all three platforms without system libraries.
 
 **0.7.0 — more from GIFs and collages**
 
@@ -116,7 +115,8 @@ Each milestone ships on its own, and later ones may be reordered.
 
 ## Known limits
 
-- TIFF and ICO cannot be edited, and archive members only saved as a copy.
+- TIFF and ICO cannot be edited. Archive members can only be saved as a copy,
+  and AVIF only in another format.
 - GIF edits apply to every frame; frames cannot be added, removed, or retimed.
 - JPEG edits off the block grid, and all edits of progressive JPEGs, are lossy
   re-encodes. WebP is lossless-only and may grow.

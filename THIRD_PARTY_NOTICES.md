@@ -43,6 +43,35 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## re_rav1d 0.1.3 — BSD 2-Clause license
+
+```text
+Copyright © 2018-2019, VideoLAN and dav1d authors
+Copyright © 2023-2024, VideoLAN, dav1d authors, and Internet Security Research Group
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ## Apache License 2.0 (GPUI, rars, sevenz-rust2, and others listed below)
 
 ```text
@@ -272,9 +301,7 @@ unmodified; their source is on <https://crates.io>.
 | `aligned` | 0.4.3 | MIT OR Apache-2.0 |
 | `aligned-vec` | 0.6.4 | MIT |
 | `allocator-api2` | 0.2.22 | MIT OR Apache-2.0 |
-| `android_system_properties` | 0.1.6 | MIT OR Apache-2.0 |
 | `anyhow` | 1.0.105 | MIT OR Apache-2.0 |
-| `arbitrary` | 1.5.0 | MIT OR Apache-2.0 |
 | `arboard` | 3.7.0 | MIT OR Apache-2.0 |
 | `arrayref` | 0.3.9 | BSD-2-Clause |
 | `arrayvec` | 0.7.8 | MIT OR Apache-2.0 |
@@ -282,6 +309,7 @@ unmodified; their source is on <https://crates.io>.
 | `as-slice` | 0.2.1 | MIT OR Apache-2.0 |
 | `ash` | 0.38.0+1.3.281 | MIT OR Apache-2.0 |
 | `ashpd` | 0.13.13 | MIT |
+| `assert_matches` | 1.5.0 | MIT OR Apache-2.0 |
 | `async-broadcast` | 0.7.2 | MIT OR Apache-2.0 |
 | `async-channel` | 2.5.0 | Apache-2.0 OR MIT |
 | `async-executor` | 1.14.1 | Apache-2.0 OR MIT |
@@ -293,9 +321,11 @@ unmodified; their source is on <https://crates.io>.
 | `async-signal` | 0.2.14 | Apache-2.0 OR MIT |
 | `async-task` | 4.7.1 | Apache-2.0 OR MIT |
 | `atomic-waker` | 1.1.2 | Apache-2.0 OR MIT |
+| `atomig` | 0.4.3 | MIT OR Apache-2.0 |
 | `atspi` | 0.29.0 | Apache-2.0 OR MIT |
 | `atspi-common` | 0.13.0 | Apache-2.0 OR MIT |
 | `atspi-proxies` | 0.13.0 | Apache-2.0 OR MIT |
+| `av-data` | 0.4.4 | MIT |
 | `av-scenechange` | 0.14.1 | MIT |
 | `av1-grain` | 0.2.5 | BSD-2-Clause |
 | `avif-serialize` | 0.8.9 | BSD-3-Clause |
@@ -314,6 +344,7 @@ unmodified; their source is on <https://crates.io>.
 | `block2` | 0.5.1 | MIT |
 | `block2` | 0.6.2 | MIT |
 | `blocking` | 1.7.0 | Apache-2.0 OR MIT |
+| `byte-slice-cast` | 1.2.3 | MIT |
 | `bytemuck` | 1.25.2 | Zlib OR Apache-2.0 OR MIT |
 | `byteorder` | 1.5.0 | Unlicense OR MIT |
 | `byteorder-lite` | 0.1.0 | Unlicense OR MIT |
@@ -351,12 +382,10 @@ unmodified; their source is on <https://crates.io>.
 | `crossbeam-deque` | 0.8.8 | MIT OR Apache-2.0 |
 | `crossbeam-epoch` | 0.9.21 | MIT OR Apache-2.0 |
 | `crossbeam-utils` | 0.8.23 | MIT OR Apache-2.0 |
-| `crunchy` | 0.2.4 | MIT |
 | `crypto-common` | 0.1.7 | MIT OR Apache-2.0 |
 | `crypto-common` | 0.2.2 | MIT OR Apache-2.0 |
 | `ctor` | 1.0.14 | Apache-2.0 OR MIT |
 | `data-url` | 0.3.2 | MIT OR Apache-2.0 |
-| `deranged` | 0.5.9 | MIT OR Apache-2.0 |
 | `derive_more` | 2.1.1 | MIT |
 | `digest` | 0.10.7 | MIT OR Apache-2.0 |
 | `digest` | 0.11.3 | MIT OR Apache-2.0 |
@@ -368,7 +397,6 @@ unmodified; their source is on <https://crates.io>.
 | `dlib` | 0.5.3 | MIT |
 | `downcast-rs` | 1.2.1 | MIT OR Apache-2.0 |
 | `dunce` | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
-| `dwrote` | 0.11.5 | MPL-2.0 |
 | `dyn-clone` | 1.0.20 | MIT OR Apache-2.0 |
 | `either` | 1.19.0 | MIT OR Apache-2.0 |
 | `encoding_rs` | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
@@ -420,7 +448,6 @@ unmodified; their source is on <https://crates.io>.
 | `gif` | 0.14.2 | MIT OR Apache-2.0 |
 | `gimli` | 0.34.0 | MIT OR Apache-2.0 |
 | `glow` | 0.18.0 | MIT OR Apache-2.0 OR Zlib |
-| `glutin_wgl_sys` | 0.6.1 | Apache-2.0 |
 | `gpu-allocator` | 0.28.0 | MIT OR Apache-2.0 |
 | `gpui` | 0.2.2 | Apache-2.0 |
 | `gpui_apple` | 0.1.0 | Apache-2.0 |
@@ -439,7 +466,6 @@ unmodified; their source is on <https://crates.io>.
 | `hashbrown` | 0.16.1 | MIT OR Apache-2.0 |
 | `hashbrown` | 0.17.1 | MIT OR Apache-2.0 |
 | `heapless` | 0.9.4 | MIT OR Apache-2.0 |
-| `hermit-abi` | 0.5.3 | MIT OR Apache-2.0 |
 | `hex` | 0.4.3 | MIT OR Apache-2.0 |
 | `hkdf` | 0.12.4 | MIT OR Apache-2.0 |
 | `hmac` | 0.12.1 | MIT OR Apache-2.0 |
@@ -448,7 +474,6 @@ unmodified; their source is on <https://crates.io>.
 | `http_client` | 0.1.0 | Apache-2.0 |
 | `hybrid-array` | 0.4.15 | MIT OR Apache-2.0 |
 | `iana-time-zone` | 0.1.65 | MIT OR Apache-2.0 |
-| `iana-time-zone-haiku` | 0.1.2 | MIT OR Apache-2.0 |
 | `icu_collections` | 2.4.0 | Unicode-3.0 |
 | `icu_locale_core` | 2.4.0 | Unicode-3.0 |
 | `icu_locale_fallback` | 2.4.0 | Unicode-3.0 |
@@ -474,19 +499,14 @@ unmodified; their source is on <https://crates.io>.
 | `is-wsl` | 0.4.0 | MIT |
 | `itertools` | 0.14.0 | MIT OR Apache-2.0 |
 | `itoa` | 1.0.19 | MIT OR Apache-2.0 |
-| `jni-sys` | 0.3.1 | MIT OR Apache-2.0 |
-| `jni-sys` | 0.4.1 | MIT OR Apache-2.0 |
-| `js-sys` | 0.3.107 | MIT OR Apache-2.0 |
 | `khronos-egl` | 6.0.0 | MIT OR Apache-2.0 |
 | `kurbo` | 0.13.1 | Apache-2.0 OR MIT |
 | `lazy_static` | 1.5.1 | MIT OR Apache-2.0 |
 | `lebe` | 0.5.3 | BSD-3-Clause |
 | `libbz2-rs-sys` | 0.2.6 | bzip2-1.0.6 |
 | `libc` | 0.2.189 | MIT OR Apache-2.0 |
-| `libfuzzer-sys` | 0.4.13 | (MIT OR Apache-2.0) AND NCSA |
 | `libloading` | 0.8.9 | ISC |
 | `libm` | 0.2.16 | MIT |
-| `libredox` | 0.1.25 | MIT |
 | `linebender_resource_handle` | 0.1.1 | Apache-2.0 OR MIT |
 | `link-section` | 0.19.4 | Apache-2.0 OR MIT |
 | `linux-raw-sys` | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
@@ -497,21 +517,18 @@ unmodified; their source is on <https://crates.io>.
 | `lyon_geom` | 1.0.20 | MIT OR Apache-2.0 |
 | `lyon_path` | 1.0.19 | MIT OR Apache-2.0 |
 | `lzma-rust2` | 0.25.0 | Apache-2.0 |
-| `mac-notification-sys` | 0.6.15 | MIT OR Apache-2.0 |
 | `mach2` | 0.6.0 | BSD-2-Clause OR MIT OR Apache-2.0 |
 | `macro_rules_attribute` | 0.2.3 | Apache-2.0 OR MIT OR Zlib |
 | `maybe-rayon` | 0.1.1 | MIT |
 | `md-5` | 0.10.6 | MIT OR Apache-2.0 |
 | `memchr` | 2.8.3 | Unlicense OR MIT |
 | `memmap2` | 0.9.12 | MIT OR Apache-2.0 |
-| `memoffset` | 0.9.1 | MIT |
 | `miniz_oxide` | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
 | `miniz_oxide` | 0.9.1 | MIT OR Zlib OR Apache-2.0 |
 | `moxcms` | 0.8.1 | BSD-3-Clause OR Apache-2.0 |
 | `multiversion` | 0.8.1 | MIT OR Apache-2.0 |
 | `naga` | 30.0.0 | MIT OR Apache-2.0 |
 | `naga-types` | 30.0.0 | MIT OR Apache-2.0 |
-| `ndk-sys` | 0.6.0+11769913 | MIT OR Apache-2.0 |
 | `new_debug_unreachable` | 1.0.6 | MIT |
 | `nix` | 0.32.0 | MIT |
 | `no_std_io2` | 0.9.4 | Apache-2.0 OR MIT |
@@ -522,7 +539,6 @@ unmodified; their source is on <https://crates.io>.
 | `num-bigint` | 0.4.8 | MIT OR Apache-2.0 |
 | `num-bigint-dig` | 0.9.1 | MIT OR Apache-2.0 |
 | `num-complex` | 0.4.6 | MIT OR Apache-2.0 |
-| `num-conv` | 0.2.2 | MIT OR Apache-2.0 |
 | `num-integer` | 0.1.47 | MIT OR Apache-2.0 |
 | `num-iter` | 0.1.46 | MIT OR Apache-2.0 |
 | `num-rational` | 0.4.2 | MIT OR Apache-2.0 |
@@ -576,10 +592,7 @@ unmodified; their source is on <https://crates.io>.
 | `polling` | 3.11.0 | Apache-2.0 OR MIT |
 | `pollster` | 0.4.0 | Apache-2.0 OR MIT |
 | `polycool` | 0.4.0 | MIT OR Apache-2.0 |
-| `portable-atomic` | 1.15.0 | Apache-2.0 OR MIT |
-| `portable-atomic-util` | 0.2.8 | Apache-2.0 OR MIT |
 | `potential_utf` | 0.1.6 | Unicode-3.0 |
-| `powerfmt` | 0.2.1 | MIT OR Apache-2.0 |
 | `ppmd-rust` | 1.5.2 | CC0-1.0 OR MIT-0 |
 | `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 |
 | `presser` | 0.3.1 | MIT OR Apache-2.0 |
@@ -589,28 +602,23 @@ unmodified; their source is on <https://crates.io>.
 | `qoi` | 0.4.1 | MIT OR Apache-2.0 |
 | `quick-error` | 2.0.1 | MIT OR Apache-2.0 |
 | `quote` | 1.0.47 | MIT OR Apache-2.0 |
-| `r-efi` | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
-| `r-efi` | 6.0.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later |
 | `rand` | 0.8.8 | MIT OR Apache-2.0 |
 | `rand` | 0.9.5 | MIT OR Apache-2.0 |
 | `rand_chacha` | 0.3.1 | MIT OR Apache-2.0 |
 | `rand_chacha` | 0.9.0 | MIT OR Apache-2.0 |
 | `rand_core` | 0.6.4 | MIT OR Apache-2.0 |
 | `rand_core` | 0.9.5 | MIT OR Apache-2.0 |
-| `range-alloc` | 0.1.5 | MIT OR Apache-2.0 |
 | `rangemap` | 1.9.0 | MIT OR Apache-2.0 |
 | `rars` | 0.13.0 | Apache-2.0 |
 | `rav1e` | 0.8.1 | BSD-2-Clause |
 | `ravif` | 0.13.0 | BSD-3-Clause |
+| `raw-cpuid` | 11.6.0 | MIT |
 | `raw-window-handle` | 0.6.2 | MIT OR Apache-2.0 OR Zlib |
-| `raw-window-metal` | 1.1.0 | MIT OR Apache-2.0 |
 | `rayon` | 1.12.0 | MIT OR Apache-2.0 |
 | `rayon-core` | 1.13.0 | MIT OR Apache-2.0 |
+| `re_rav1d` | 0.1.3 | BSD-2-Clause |
 | `read-fonts` | 0.37.0 | MIT OR Apache-2.0 |
 | `read-fonts` | 0.41.0 | MIT OR Apache-2.0 |
-| `redox_syscall` | 0.5.18 | MIT |
-| `redox_users` | 0.4.6 | MIT |
-| `redox_users` | 0.5.3 | MIT |
 | `ref-cast` | 1.0.27 | MIT OR Apache-2.0 |
 | `refineable` | 0.1.0 | Apache-2.0 |
 | `regex` | 1.13.2 | MIT OR Apache-2.0 |
@@ -662,6 +670,7 @@ unmodified; their source is on <https://crates.io>.
 | `stable_deref_trait` | 1.2.1 | MIT OR Apache-2.0 |
 | `static_assertions` | 1.1.0 | MIT OR Apache-2.0 |
 | `strict-num` | 0.1.1 | MIT |
+| `strum` | 0.26.3 | MIT |
 | `strum` | 0.28.0 | MIT |
 | `subtle` | 2.6.1 | BSD-3-Clause |
 | `sum_tree` | 0.1.0 | Apache-2.0 |
@@ -673,26 +682,22 @@ unmodified; their source is on <https://crates.io>.
 | `sysinfo` | 0.31.4 | MIT |
 | `taffy` | 0.15.0 | MIT |
 | `target-features` | 0.1.6 | MIT OR Apache-2.0 |
-| `tauri-winrt-notification` | 0.8.1 | MIT OR Apache-2.0 |
 | `tempfile` | 3.27.0 | MIT OR Apache-2.0 |
 | `termcolor` | 1.4.1 | Unlicense OR MIT |
 | `thiserror` | 1.0.69 | MIT OR Apache-2.0 |
 | `thiserror` | 2.0.21 | MIT OR Apache-2.0 |
 | `tiff` | 0.11.3 | MIT |
-| `time` | 0.3.55 | MIT OR Apache-2.0 |
-| `time-core` | 0.1.9 | MIT OR Apache-2.0 |
 | `tiny-skia` | 0.12.0 | BSD-3-Clause |
 | `tiny-skia-path` | 0.12.0 | BSD-3-Clause |
 | `tinystr` | 0.8.5 | Unicode-3.0 |
 | `tinyvec` | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
-| `tokio` | 1.54.1 | MIT |
+| `to_method` | 1.1.0 | CC0-1.0 |
 | `tracing` | 0.1.44 | MIT |
 | `tracing-core` | 0.1.36 | MIT |
 | `tree_magic_mini` | 3.2.2 | MIT |
 | `ttf-parser` | 0.25.1 | MIT OR Apache-2.0 |
 | `typed-path` | 0.13.0 | MIT OR Apache-2.0 |
 | `typenum` | 1.20.1 | MIT OR Apache-2.0 |
-| `uds_windows` | 1.2.1 | MIT |
 | `unicode-bidi` | 0.3.18 | MIT OR Apache-2.0 |
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | `unicode-linebreak` | 0.1.5 | Apache-2.0 |
@@ -708,10 +713,7 @@ unmodified; their source is on <https://crates.io>.
 | `v_frame` | 0.3.9 | BSD-2-Clause |
 | `waker-fn` | 1.2.0 | Apache-2.0 OR MIT |
 | `walkdir` | 2.5.0 | Unlicense OR MIT |
-| `wasi` | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
-| `wasip2` | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `wasm-bindgen` | 0.2.130 | MIT OR Apache-2.0 |
-| `wasm-bindgen-futures` | 0.4.80 | MIT OR Apache-2.0 |
 | `wasm-bindgen-shared` | 0.2.130 | MIT OR Apache-2.0 |
 | `wayland-backend` | 0.3.17 | MIT |
 | `wayland-client` | 0.31.15 | MIT |
@@ -720,25 +722,17 @@ unmodified; their source is on <https://crates.io>.
 | `wayland-protocols-plasma` | 0.3.12 | MIT |
 | `wayland-protocols-wlr` | 0.3.12 | MIT |
 | `wayland-sys` | 0.31.11 | MIT |
-| `web-sys` | 0.3.107 | MIT OR Apache-2.0 |
 | `web-time` | 1.1.0 | MIT OR Apache-2.0 |
 | `weezl` | 0.1.12 | MIT OR Apache-2.0 |
 | `wgpu` | 30.0.0 | MIT OR Apache-2.0 |
 | `wgpu-core` | 30.0.0 | MIT OR Apache-2.0 |
-| `wgpu-core-deps-apple` | 30.0.0 | MIT OR Apache-2.0 |
-| `wgpu-core-deps-emscripten` | 30.0.0 | MIT OR Apache-2.0 |
 | `wgpu-core-deps-linux-android-bsd` | 30.0.0 | MIT OR Apache-2.0 |
-| `wgpu-core-deps-wasm` | 30.0.0 | MIT OR Apache-2.0 |
-| `wgpu-core-deps-windows` | 30.0.0 | MIT OR Apache-2.0 |
 | `wgpu-hal` | 30.0.0 | MIT OR Apache-2.0 |
 | `wgpu-naga-bridge` | 30.0.0 | MIT OR Apache-2.0 |
 | `wgpu-sync` | 30.0.0 | MIT OR Apache-2.0 |
 | `wgpu-types` | 30.0.0 | MIT OR Apache-2.0 |
 | `which` | 8.0.6 | MIT |
 | `winapi` | 0.3.9 | MIT OR Apache-2.0 |
-| `winapi-i686-pc-windows-gnu` | 0.4.0 | MIT OR Apache-2.0 |
-| `winapi-util` | 0.1.11 | Unlicense OR MIT |
-| `winapi-x86_64-pc-windows-gnu` | 0.4.0 | MIT OR Apache-2.0 |
 | `windows` | 0.57.0 | MIT OR Apache-2.0 |
 | `windows` | 0.61.3 | MIT OR Apache-2.0 |
 | `windows` | 0.62.2 | MIT OR Apache-2.0 |
@@ -761,31 +755,14 @@ unmodified; their source is on <https://crates.io>.
 | `windows-strings` | 0.4.2 | MIT OR Apache-2.0 |
 | `windows-strings` | 0.5.1 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.48.0 | MIT OR Apache-2.0 |
-| `windows-sys` | 0.59.0 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 |
 | `windows-targets` | 0.48.5 | MIT OR Apache-2.0 |
 | `windows-targets` | 0.52.6 | MIT OR Apache-2.0 |
 | `windows-threading` | 0.1.0 | MIT OR Apache-2.0 |
 | `windows-threading` | 0.2.1 | MIT OR Apache-2.0 |
-| `windows-version` | 0.1.7 | MIT OR Apache-2.0 |
-| `windows_aarch64_gnullvm` | 0.48.5 | MIT OR Apache-2.0 |
-| `windows_aarch64_gnullvm` | 0.52.6 | MIT OR Apache-2.0 |
-| `windows_aarch64_msvc` | 0.48.5 | MIT OR Apache-2.0 |
-| `windows_aarch64_msvc` | 0.52.6 | MIT OR Apache-2.0 |
-| `windows_i686_gnu` | 0.48.5 | MIT OR Apache-2.0 |
-| `windows_i686_gnu` | 0.52.6 | MIT OR Apache-2.0 |
-| `windows_i686_gnullvm` | 0.52.6 | MIT OR Apache-2.0 |
-| `windows_i686_msvc` | 0.48.5 | MIT OR Apache-2.0 |
-| `windows_i686_msvc` | 0.52.6 | MIT OR Apache-2.0 |
-| `windows_x86_64_gnu` | 0.48.5 | MIT OR Apache-2.0 |
-| `windows_x86_64_gnu` | 0.52.6 | MIT OR Apache-2.0 |
-| `windows_x86_64_gnullvm` | 0.48.5 | MIT OR Apache-2.0 |
-| `windows_x86_64_gnullvm` | 0.52.6 | MIT OR Apache-2.0 |
 | `windows_x86_64_msvc` | 0.48.5 | MIT OR Apache-2.0 |
 | `windows_x86_64_msvc` | 0.52.6 | MIT OR Apache-2.0 |
 | `winnow` | 1.0.5 | MIT |
-| `wio` | 0.2.2 | MIT OR Apache-2.0 |
-| `wit-bindgen` | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `wl-clipboard-rs` | 0.9.5 | MIT OR Apache-2.0 |
 | `writeable` | 0.6.4 | Unicode-3.0 |
 | `x11` | 2.21.0 | MIT |
@@ -813,6 +790,7 @@ unmodified; their source is on <https://crates.io>.
 | `zed-scap` | 0.0.8-zed | MIT |
 | `zed-xim` | 0.4.0-zed | MIT |
 | `zeno` | 0.3.3 | Apache-2.0 OR MIT |
+| `zerocopy` | 0.7.35 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | `zerocopy` | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | `zerofrom` | 0.1.8 | Unicode-3.0 |
 | `zeroize` | 1.9.2 | Apache-2.0 OR MIT |

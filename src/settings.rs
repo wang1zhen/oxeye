@@ -108,6 +108,18 @@ pub enum Language {
     Japanese,
 }
 
+/// The order of the pictures in a folder. Archives keep the order of names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderOrder {
+    #[default]
+    Name,
+    Newest,
+    Oldest,
+    Largest,
+    Smallest,
+}
+
 /// Everything the Settings UI edits and persists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppSettings {
@@ -121,6 +133,8 @@ pub struct AppSettings {
     pub auto_wide: bool,
     /// Whether saved pictures keep EXIF and XMP.
     pub keep_details: bool,
+    /// How the pictures of a folder are sorted.
+    pub folder_order: FolderOrder,
     /// Whether the right or left arrow advances in book mode.
     pub comic_arrow_direction: ComicArrowDirection,
     /// UI language, or Automatic to follow the system locale.
@@ -135,6 +149,7 @@ impl Default for AppSettings {
             reading_mode: ReadingMode::default(),
             auto_wide: true,
             keep_details: true,
+            folder_order: FolderOrder::default(),
             comic_arrow_direction: ComicArrowDirection::default(),
             language: Language::default(),
         }
@@ -180,6 +195,8 @@ struct SettingsFile {
     #[serde(default = "default_true")]
     keep_details: bool,
     #[serde(default)]
+    folder_order: FolderOrder,
+    #[serde(default)]
     comic_arrow_direction: ComicArrowDirection,
     #[serde(default)]
     language: Language,
@@ -196,6 +213,7 @@ impl SettingsFile {
             reading_mode: settings.reading_mode,
             auto_wide: settings.auto_wide,
             keep_details: settings.keep_details,
+            folder_order: settings.folder_order,
             comic_arrow_direction: settings.comic_arrow_direction,
             language: settings.language,
         }
@@ -212,6 +230,7 @@ impl SettingsFile {
             reading_mode: self.reading_mode,
             auto_wide: self.auto_wide,
             keep_details: self.keep_details,
+            folder_order: self.folder_order,
             comic_arrow_direction: self.comic_arrow_direction,
             language: self.language,
         }
@@ -451,6 +470,7 @@ mod tests {
             reading_mode: ReadingMode::Book,
             auto_wide: false,
             keep_details: false,
+            folder_order: FolderOrder::Newest,
             comic_arrow_direction: ComicArrowDirection::LeftNext,
             language: Language::Japanese,
         };
@@ -469,6 +489,7 @@ mod tests {
         assert_eq!(written["reading_mode"], "book");
         assert_eq!(written["auto_wide"], false);
         assert_eq!(written["keep_details"], false);
+        assert_eq!(written["folder_order"], "newest");
         assert_eq!(written["comic_arrow_direction"], "left_next");
         assert_eq!(written["language"], "japanese");
     }
@@ -546,6 +567,7 @@ mod tests {
                 reading_mode: ReadingMode::Book,
                 auto_wide: true,
                 keep_details: true,
+                folder_order: FolderOrder::Name,
                 comic_arrow_direction: ComicArrowDirection::LeftNext,
                 language: Language::Automatic,
             }
@@ -574,6 +596,7 @@ mod tests {
                 reading_mode: ReadingMode::Book,
                 auto_wide: true,
                 keep_details: true,
+                folder_order: FolderOrder::Name,
                 comic_arrow_direction: ComicArrowDirection::LeftNext,
                 language: Language::Japanese,
             }

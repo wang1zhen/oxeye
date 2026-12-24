@@ -1,6 +1,6 @@
 [package]
 name = "oxeye"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.98"
 description = "A lightweight desktop image viewer and editor built with GPUI"
@@ -36,12 +36,15 @@ gpui = { git = "https://github.com/zed-industries/zed.git", rev = "610ea4b8de1c6
 ] }
 log = "=0.4.35"
 moxcms = "=0.8.1"
+# rav1d with a safe API. No assembly, so building does not need nasm.
+re_rav1d = { version = "=0.1.3", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 rars = { version = "=0.13.0", default-features = false }
 sevenz-rust2 = { version = "=0.25.0", features = ["bzip2", "ppmd", "deflate"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 sys-locale = "=0.3.2"
 tempfile = "=3.27.0"
+unicode-segmentation = "=1.13.3"
 zip = { version = "=9.7.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 image = { version = "=0.25.10", default-features = false, features = [
     "png",
@@ -56,17 +59,30 @@ image = { version = "=0.25.10", default-features = false, features = [
 # Same rev as `gpui`. These are the crates `gpui_platform` would select per OS;
 # naming them directly keeps its wasm-only web backend out of the lockfile.
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "=0.2.189"
 gpui_linux = { git = "https://github.com/zed-industries/zed.git", rev = "610ea4b8de1c6e887f03563f067278002f41256e", default-features = false, features = [
     "wayland",
     "x11",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = [
+    "NSError",
+    "NSFileManager",
+    "NSString",
+    "NSURL",
+] }
 gpui_macos = { git = "https://github.com/zed-industries/zed.git", rev = "610ea4b8de1c6e887f03563f067278002f41256e", default-features = false, features = [
     "font-kit",
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+] }
 gpui_windows = { git = "https://github.com/zed-industries/zed.git", rev = "610ea4b8de1c6e887f03563f067278002f41256e", default-features = false }
 # Cargo unions features across target tables, so this stays enabled on every
 # desktop target; gpui's build.rs only embeds the manifest on target_os=windows.

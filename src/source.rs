@@ -1844,7 +1844,7 @@ mod tests {
     }
 
     #[test]
-    fn file_identity_and_folder_order_preserve_existing_behavior() {
+    fn folders_count_numbers_and_file_identity_notices_changes() {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("page10.png");
         let b = dir.path().join("page2.png");
@@ -1852,7 +1852,7 @@ mod tests {
         std::fs::write(&b, b"b").unwrap();
         assert_eq!(
             catalog_for(&a).unwrap().items,
-            [SourceRef::file(&a), SourceRef::file(&b)]
+            [SourceRef::file(&b), SourceRef::file(&a)]
         );
         let source = SourceRef::file(&a);
         let old = source_identity(&source).unwrap();

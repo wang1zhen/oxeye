@@ -4,7 +4,7 @@
 //! names, and raw technical diagnostics stay untranslated.
 
 use crate::progress::PageOverride;
-use crate::settings::Language;
+use crate::settings::{FolderOrder, Language};
 
 pub struct Catalog {
     ui_language: Language,
@@ -133,6 +133,23 @@ pub struct Catalog {
     pub export_failed_prefix: &'static str,
     pub unknown_save_format_prefix: &'static str,
     pub save_confirm_format_prefix: &'static str,
+    pub folder_order: &'static str,
+    pub folder_order_tooltip: &'static str,
+    pub order_by_name: &'static str,
+    pub order_newest: &'static str,
+    pub order_oldest: &'static str,
+    pub order_largest: &'static str,
+    pub order_smallest: &'static str,
+    pub format_cannot_overwrite: &'static str,
+    pub rename: &'static str,
+    pub rename_tooltip: &'static str,
+    pub rename_bad_name: &'static str,
+    pub rename_bad_extension: &'static str,
+    pub renamed_to_prefix: &'static str,
+    pub trash: &'static str,
+    pub trash_tooltip: &'static str,
+    pub trash_note: &'static str,
+    pub file_in_archive: &'static str,
     pub saved_lossless: &'static str,
     pub save_confirm_details_kept: &'static str,
     pub save_confirm_details_removed: &'static str,
@@ -234,7 +251,7 @@ pub static EN: Catalog = Catalog {
 
     open_image: "Open an image or archive",
     drop_hint: "Drop a file here, or choose Open above.",
-    formats: "PNG · JPEG · WebP · GIF · BMP · ICO · TIFF · CBZ · ZIP",
+    formats: "PNG · JPEG · WebP · AVIF · GIF · BMP · ICO · TIFF · CBZ · ZIP",
     opening_image: "Opening image…",
     reading_file: "Reading the file",
     rotating: "Rotating…",
@@ -299,7 +316,7 @@ pub static EN: Catalog = Catalog {
 
     editing: "Editing",
     editing_unsaved: "Editing · unsaved",
-    edit_unsupported_format: "Editing supports PNG, JPEG, WebP, BMP, and GIF. TIFF and ICO stay read-only; archive members can be edited but only saved as a copy.",
+    edit_unsupported_format: "Editing supports PNG, JPEG, WebP, BMP, and GIF. AVIF and pictures inside archives can only be saved as a copy. TIFF and ICO stay read-only.",
     edit_frame_prefix: "Frame ",
     edit_frame_tooltip: "Show another frame; edits apply to all frames",
     edit_source_mismatch: "The selected file does not match the displayed image; reopen it before editing.",
@@ -346,6 +363,23 @@ pub static EN: Catalog = Catalog {
     export_failed_prefix: "Save failed: ",
     unknown_save_format_prefix: "Unknown save format for ",
     save_confirm_format_prefix: "Format: ",
+    folder_order: "Sort folders by",
+    folder_order_tooltip: "Order of the pictures in a folder; archives always go by name",
+    order_by_name: "Name",
+    order_newest: "Newest first",
+    order_oldest: "Oldest first",
+    order_largest: "Largest first",
+    order_smallest: "Smallest first",
+    format_cannot_overwrite: "Oxeye cannot write this format. Use Save As.",
+    rename: "Rename",
+    rename_tooltip: "Rename this file (F2)",
+    rename_bad_name: "This name cannot be used for a file.",
+    rename_bad_extension: "Keep a picture extension such as .jpg or .png.",
+    renamed_to_prefix: "Renamed to ",
+    trash: "Trash",
+    trash_tooltip: "Move this file to the trash (Delete)",
+    trash_note: "You can restore it from the system trash.",
+    file_in_archive: "Files inside an archive cannot be renamed or removed.",
     saved_lossless: " Without quality loss.",
     save_confirm_details_kept: "Photo details (EXIF, XMP) and the color profile are kept. Embedded previews are removed.",
     save_confirm_details_removed: "Photo details (EXIF, XMP) are removed, as chosen in Settings.",
@@ -447,7 +481,7 @@ pub static ZH: Catalog = Catalog {
 
     open_image: "打开图片或压缩包",
     drop_hint: "可将文件拖到此处，或点击上方“打开”。",
-    formats: "PNG · JPEG · WebP · GIF · BMP · ICO · TIFF · CBZ · ZIP",
+    formats: "PNG · JPEG · WebP · AVIF · GIF · BMP · ICO · TIFF · CBZ · ZIP",
     opening_image: "正在打开图片…",
     reading_file: "正在读取文件",
     rotating: "正在旋转…",
@@ -512,7 +546,7 @@ pub static ZH: Catalog = Catalog {
 
     editing: "编辑中",
     editing_unsaved: "编辑中 · 未保存",
-    edit_unsupported_format: "可编辑 PNG、JPEG、WebP、BMP 和 GIF。TIFF 和 ICO 保持只读；归档内的图片可编辑，但只能另存为副本。",
+    edit_unsupported_format: "可编辑 PNG、JPEG、WebP、BMP 和 GIF。AVIF 和压缩包内的图片只能另存为副本。TIFF 和 ICO 保持只读。",
     edit_frame_prefix: "第 ",
     edit_frame_tooltip: "查看其他帧；编辑会应用到所有帧",
     edit_source_mismatch: "所选文件与当前显示的图片不一致，请重新打开后再编辑。",
@@ -559,6 +593,23 @@ pub static ZH: Catalog = Catalog {
     export_failed_prefix: "保存失败：",
     unknown_save_format_prefix: "无法识别的保存格式：",
     save_confirm_format_prefix: "格式：",
+    folder_order: "文件夹排序",
+    folder_order_tooltip: "文件夹内图片的顺序；压缩包始终按名称排序",
+    order_by_name: "名称",
+    order_newest: "最新优先",
+    order_oldest: "最旧优先",
+    order_largest: "最大优先",
+    order_smallest: "最小优先",
+    format_cannot_overwrite: "Oxeye 无法写入此格式，请使用另存为。",
+    rename: "重命名",
+    rename_tooltip: "重命名此文件（F2）",
+    rename_bad_name: "该名称不能用作文件名。",
+    rename_bad_extension: "请保留图片扩展名，例如 .jpg 或 .png。",
+    renamed_to_prefix: "已重命名为 ",
+    trash: "移到回收站",
+    trash_tooltip: "将此文件移到回收站（Delete）",
+    trash_note: "可以从系统回收站恢复。",
+    file_in_archive: "压缩包内的文件不能重命名或移除。",
     saved_lossless: " 画质无损。",
     save_confirm_details_kept: "保留照片信息（EXIF、XMP）和色彩配置，并移除内嵌预览图。",
     save_confirm_details_removed: "按设置移除照片信息（EXIF、XMP）。",
@@ -660,7 +711,7 @@ pub static JA: Catalog = Catalog {
 
     open_image: "画像またはアーカイブを開く",
     drop_hint: "ここにファイルをドロップするか、上の「開く」を選んでください。",
-    formats: "PNG · JPEG · WebP · GIF · BMP · ICO · TIFF · CBZ · ZIP",
+    formats: "PNG · JPEG · WebP · AVIF · GIF · BMP · ICO · TIFF · CBZ · ZIP",
     opening_image: "画像を開いています…",
     reading_file: "ファイルを読み込み中",
     rotating: "回転しています…",
@@ -725,7 +776,7 @@ pub static JA: Catalog = Catalog {
 
     editing: "編集中",
     editing_unsaved: "編集中・未保存",
-    edit_unsupported_format: "編集できるのは PNG、JPEG、WebP、BMP、GIF です。TIFF と ICO は読み取り専用です。アーカイブ内の画像は編集できますが、別名保存のみ可能です。",
+    edit_unsupported_format: "編集できるのは PNG、JPEG、WebP、BMP、GIF です。AVIF と書庫内の画像は別名保存のみ可能です。TIFF と ICO は読み取り専用です。",
     edit_frame_prefix: "フレーム ",
     edit_frame_tooltip: "別のフレームを表示します。編集は全フレームに適用されます",
     edit_source_mismatch: "選択中のファイルと表示中の画像が一致しません。開き直してから編集してください。",
@@ -772,6 +823,23 @@ pub static JA: Catalog = Catalog {
     export_failed_prefix: "保存に失敗しました：",
     unknown_save_format_prefix: "保存形式を判別できません：",
     save_confirm_format_prefix: "形式：",
+    folder_order: "フォルダーの並び順",
+    folder_order_tooltip: "フォルダー内の画像の順序。書庫は常に名前順です",
+    order_by_name: "名前",
+    order_newest: "新しい順",
+    order_oldest: "古い順",
+    order_largest: "大きい順",
+    order_smallest: "小さい順",
+    format_cannot_overwrite: "この形式には書き込めません。名前を付けて保存してください。",
+    rename: "名前を変更",
+    rename_tooltip: "このファイルの名前を変更（F2）",
+    rename_bad_name: "この名前はファイル名に使えません。",
+    rename_bad_extension: ".jpg や .png など画像の拡張子を残してください。",
+    renamed_to_prefix: "新しい名前：",
+    trash: "ごみ箱へ",
+    trash_tooltip: "このファイルをごみ箱に移動（Delete）",
+    trash_note: "システムのごみ箱から元に戻せます。",
+    file_in_archive: "書庫内のファイルは名前の変更や削除ができません。",
     saved_lossless: " 画質の劣化はありません。",
     save_confirm_details_kept: "撮影情報（EXIF、XMP）とカラープロファイルを保持し、埋め込みプレビューは削除します。",
     save_confirm_details_removed: "設定に従って撮影情報（EXIF、XMP）を削除します。",
@@ -914,6 +982,63 @@ impl Catalog {
             (Language::Japanese, false) => format!("{name} として保存します"),
             (_, true) => format!("Replace {name}"),
             (_, false) => format!("Save a copy as {name}"),
+        }
+    }
+
+    pub fn order_name(&self, order: FolderOrder) -> &'static str {
+        match order {
+            FolderOrder::Name => self.order_by_name,
+            FolderOrder::Newest => self.order_newest,
+            FolderOrder::Oldest => self.order_oldest,
+            FolderOrder::Largest => self.order_largest,
+            FolderOrder::Smallest => self.order_smallest,
+        }
+    }
+
+    pub fn rename_title(&self, name: &str) -> String {
+        match self.ui_language {
+            Language::SimplifiedChinese => format!("重命名 {name}"),
+            Language::Japanese => format!("{name} の名前を変更"),
+            _ => format!("Rename {name}"),
+        }
+    }
+
+    pub fn rename_exists(&self, name: &str) -> String {
+        match self.ui_language {
+            Language::SimplifiedChinese => format!("{name} 已存在。"),
+            Language::Japanese => format!("{name} はすでにあります。"),
+            _ => format!("{name} already exists."),
+        }
+    }
+
+    pub fn renamed_to(&self, path: &str) -> String {
+        format!("{}{path}", self.renamed_to_prefix)
+    }
+
+    pub fn trash_title(&self, name: &str) -> String {
+        match self.ui_language {
+            Language::SimplifiedChinese => format!("将 {name} 移到回收站？"),
+            Language::Japanese => format!("{name} をごみ箱に移動しますか？"),
+            _ => format!("Move {name} to the trash?"),
+        }
+    }
+
+    pub fn moved_to_trash(&self, name: &str) -> String {
+        match self.ui_language {
+            Language::SimplifiedChinese => format!("已将 {name} 移到回收站。"),
+            Language::Japanese => format!("{name} をごみ箱に移動しました。"),
+            _ => format!("Moved {name} to the trash."),
+        }
+    }
+
+    pub fn file_failed(&self, name: &str, trash: bool, detail: &str) -> String {
+        match (self.ui_language, trash) {
+            (Language::SimplifiedChinese, true) => format!("无法将 {name} 移到回收站：{detail}"),
+            (Language::SimplifiedChinese, false) => format!("无法重命名 {name}：{detail}"),
+            (Language::Japanese, true) => format!("{name} をごみ箱に移動できません：{detail}"),
+            (Language::Japanese, false) => format!("{name} の名前を変更できません：{detail}"),
+            (_, true) => format!("Cannot move {name} to the trash: {detail}"),
+            (_, false) => format!("Cannot rename {name}: {detail}"),
         }
     }
 
@@ -1291,6 +1416,23 @@ mod tests {
                 "save_confirm_format_prefix",
                 catalog.save_confirm_format_prefix,
             ),
+            ("folder_order", catalog.folder_order),
+            ("folder_order_tooltip", catalog.folder_order_tooltip),
+            ("order_by_name", catalog.order_by_name),
+            ("order_newest", catalog.order_newest),
+            ("order_oldest", catalog.order_oldest),
+            ("order_largest", catalog.order_largest),
+            ("order_smallest", catalog.order_smallest),
+            ("format_cannot_overwrite", catalog.format_cannot_overwrite),
+            ("rename", catalog.rename),
+            ("rename_tooltip", catalog.rename_tooltip),
+            ("rename_bad_name", catalog.rename_bad_name),
+            ("rename_bad_extension", catalog.rename_bad_extension),
+            ("renamed_to_prefix", catalog.renamed_to_prefix),
+            ("trash", catalog.trash),
+            ("trash_tooltip", catalog.trash_tooltip),
+            ("trash_note", catalog.trash_note),
+            ("file_in_archive", catalog.file_in_archive),
             ("saved_lossless", catalog.saved_lossless),
             (
                 "save_confirm_details_kept",
@@ -1365,7 +1507,7 @@ mod tests {
     #[test]
     fn every_catalog_field_is_non_empty() {
         for catalog in [&EN, &ZH, &JA] {
-            assert_eq!(fields(catalog).len(), 201, "catalog field list is stale");
+            assert_eq!(fields(catalog).len(), 218, "catalog field list is stale");
             for (name, value) in fields(catalog) {
                 assert!(!value.trim().is_empty(), "{name} is empty");
             }

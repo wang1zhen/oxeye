@@ -43,6 +43,7 @@ fn requested_source_work_spread(
         foreground,
         MAX_TILE,
         mode,
+        settings::FolderOrder::Name,
         spread,
         Language::English,
         0,
@@ -1616,7 +1617,7 @@ fn worker_is_bounded_and_only_latest_result_can_commit() {
     assert!(!loader.finish(first));
     let (latest, work, _) = loader.take().unwrap();
     assert!(
-        matches!(work, Work::Load(path, _, _, _, _, _, _, _) if path == SourceRef::file(Path::new("third.png")))
+        matches!(work, Work::Load(path, ..) if path == SourceRef::file(Path::new("third.png")))
     );
     assert!(loader.finish(latest));
     assert!(loader.take().is_none());
@@ -1662,6 +1663,7 @@ fn queued_real_preparation_preserves_targets_and_continues_past_failed_files() {
             foreground,
             MAX_TILE,
             ReadingMode::Single,
+            settings::FolderOrder::Name,
             vec![index],
             Language::English,
             0,
@@ -1808,6 +1810,7 @@ fn settings_controls_cycle_and_restore_resets_all_fields() {
         reading_mode: settings::ReadingMode::Book,
         auto_wide: false,
         keep_details: false,
+        folder_order: settings::FolderOrder::Newest,
         comic_arrow_direction: settings::ComicArrowDirection::LeftNext,
         language: Language::Japanese,
     };
@@ -3731,7 +3734,7 @@ fn overwrite_reload_applies_the_baked_rotation_only_once() {
     );
     assert_eq!(app.rotation.requested, 0);
     let turns = match app.loader.pending.as_ref().map(|(_, work)| work) {
-        Some(Work::Load(_, _, _, _, _, _, _, turns)) => *turns,
+        Some(Work::Load(.., turns)) => *turns,
         _ => panic!("overwrite did not queue a reload"),
     };
     assert_eq!(turns, 0, "the saved pixels already contain the rotation");
@@ -3789,7 +3792,7 @@ fn layout_correction_reload_keeps_the_prepared_turns() {
     });
     app.commit_candidate(&ctx);
     let turns = match app.loader.pending.as_ref().map(|(_, work)| work) {
-        Some(Work::Load(_, _, _, _, _, _, _, turns)) => *turns,
+        Some(Work::Load(.., turns)) => *turns,
         _ => panic!("layout correction did not queue a reload"),
     };
     assert_eq!(
@@ -3800,7 +3803,7 @@ fn layout_correction_reload_keeps_the_prepared_turns() {
     // Ordinary navigation still starts from an unrotated file.
     app.load(&ctx, tall, true);
     let turns = match app.loader.pending.as_ref().map(|(_, work)| work) {
-        Some(Work::Load(_, _, _, _, _, _, _, turns)) => *turns,
+        Some(Work::Load(.., turns)) => *turns,
         _ => panic!("navigation did not queue a load"),
     };
     assert_eq!(turns, 0);
@@ -3972,4 +3975,47 @@ fn a_turned_jpeg_is_saved_without_encoding_it_again() {
         .then(edit::EditOp::RotateCw)
         .unwrap();
     assert!(!save(sideways, "sideways.jpg"));
+}
+
+#[test]
+fn avif_can_be_edited_but_only_saved_in_another_format() {
+    let avif = SourceRef::file(Path::new("photo.AVIF"));
+    assert!(can_edit(&avif) && editable_format(&avif).is_none());
+    assert_eq!(export::default_file_name("photo.AVIF"), "photo.jpg");
+    assert!(!can_edit(&SourceRef::file(Path::new("scan.tiff"))));
+    let ctx = Ctx::default();
+    let mut app = editing_fixture();
+    app.edit_ui.as_mut().unwrap().source = avif;
+    app.request_save_overwrite(&ctx);
+    assert!(app.save_confirm().is_none());
+    let notice = app.feedback.notice.as_ref().unwrap();
+    assert_eq!(notice.text, app.text().format_cannot_overwrite);
+}
+
+#[test]
+fn folders_are_listed_in_the_chosen_order() {
+    use settings::FolderOrder::*;
+    let dir = tempfile::TempDir::new().unwrap();
+    let start = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    // Name, age in days, and side: sorted differently by each.
+    for (name, age, side) in [("2.png", 1, 30), ("10.png", 3, 9), ("a.png", 2, 90)] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, png_of(side, side, 0)).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(start - Duration::from_secs(86_400 * age))
+            .unwrap();
+    }
+    let listed = |order| {
+        let items = catalog_for(&dir.path().join("a.png")).unwrap().items;
+        let names: Vec<_> = model::in_order(items, order)
+            .iter()
+            .map(SourceRef::display_name)
+            .collect();
+        names.join(" ")
+    };
+    assert_eq!(listed(Name), "2.png 10.png a.png");
+    assert_eq!(listed(Newest), "2.png a.png 10.png");
+    assert_eq!(listed(Oldest), "10.png a.png 2.png");
+    assert_eq!(listed(Largest), "a.png 2.png 10.png");
+    assert_eq!(listed(Smallest), "10.png 2.png a.png");
 }

@@ -121,7 +121,12 @@ pub fn default_file_name(source_name: &str) -> String {
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("export");
-    let extension = format_for_path(path).map_or("png", ExportFormat::extension);
+    // AVIF, the one other format that can be edited, holds photos.
+    let photo = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("avif"));
+    let other = if photo { "jpg" } else { "png" };
+    let extension = format_for_path(path).map_or(other, ExportFormat::extension);
     format!("{stem}.{extension}")
 }
 

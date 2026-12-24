@@ -5,6 +5,7 @@
 //! a decoder can trust their declared sizes. These are per-image bounds, not a
 //! whole-process memory guarantee.
 
+use std::cmp::Reverse;
 use std::io::Cursor;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
@@ -20,11 +21,11 @@ use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageReader, Limits, R
 pub mod source;
 use source::{SourceRef, read_source_bytes};
 
-use crate::metadata::Metadata;
+use crate::{avif, metadata::Metadata, settings::FolderOrder};
 
 /// Extensions the viewer advertises and lists next to the current image.
-const SUPPORTED_EXTENSIONS: [&str; 9] = [
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff",
+const SUPPORTED_EXTENSIONS: [&str; 10] = [
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff",
 ];
 
 /// Largest accepted source image side before CPU budgets apply. GIF logical
@@ -113,6 +114,16 @@ fn load_static(absolute: &Path, encoded_limit: u64) -> Result<LoadedImage, Strin
 
 /// Decodes an already-snapshotted encoded buffer as a static image.
 fn decode_static_bytes(absolute: &Path, bytes: Vec<u8>) -> Result<LoadedImage, String> {
+    if avif::is_avif(&bytes) {
+        let decoded =
+            avif::decode(&bytes).map_err(|err| format!("{}: {err}", absolute.display()))?;
+        return Ok(LoadedImage {
+            #[cfg(test)]
+            path: absolute.to_path_buf(),
+            pixels: decoded.pixels,
+            metadata: Metadata::new(decoded.icc, decoded.exif, decoded.xmp),
+        });
+    }
     validate_webp_chunks(&bytes).map_err(|err| format!("{}: {err}", absolute.display()))?;
 
     let mut reader = ImageReader::new(Cursor::new(bytes.as_slice()));
@@ -594,9 +605,44 @@ fn validate_anmf_frame(bytes: &[u8], payload: std::ops::Range<usize>) -> Result<
     Ok(())
 }
 
+#[derive(PartialEq, Eq)]
+struct NaturalKey(String);
+
+impl Ord for NaturalKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        source::natural_cmp(&self.0, &other.0)
+    }
+}
+
+impl PartialOrd for NaturalKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Puts the files of a folder, which arrive sorted by name, into `order`.
+/// The pages of an archive stay as they are.
+pub fn in_order(mut items: Vec<SourceRef>, order: FolderOrder) -> Vec<SourceRef> {
+    if order == FolderOrder::Name || items.iter().any(SourceRef::is_archive) {
+        return items;
+    }
+    let facts = |source: &SourceRef| std::fs::metadata(source.path()).ok();
+    let time = |source: &SourceRef| facts(source).and_then(|facts| facts.modified().ok());
+    let size = |source: &SourceRef| facts(source).map(|facts| facts.len());
+    // Stable, so equal files stay sorted by name.
+    match order {
+        FolderOrder::Name => {}
+        FolderOrder::Newest => items.sort_by_cached_key(|source| Reverse(time(source))),
+        FolderOrder::Oldest => items.sort_by_cached_key(time),
+        FolderOrder::Largest => items.sort_by_cached_key(|source| Reverse(size(source))),
+        FolderOrder::Smallest => items.sort_by_cached_key(size),
+    }
+    items
+}
+
 /// Supported files directly beside `path`, including `path` itself.
 ///
-/// Order is deterministic (path order) and names are kept exactly as stored on
+/// Sorted by name, with numbers in counting order. Names are kept exactly as stored on
 /// disk, so non-UTF-8 file names round-trip.
 pub fn sibling_images(path: &Path) -> Result<Vec<PathBuf>, String> {
     let dir = path
@@ -611,7 +657,13 @@ pub fn sibling_images(path: &Path) -> Result<Vec<PathBuf>, String> {
         .map(|entry| entry.path())
         .filter(|candidate| candidate.is_file() && supported_path(candidate))
         .collect();
-    images.sort();
+    images.sort_by_cached_key(|path| {
+        let name = path.file_name().unwrap_or_default();
+        (
+            NaturalKey(name.to_string_lossy().into_owned()),
+            path.clone(),
+        )
+    });
     Ok(images)
 }
 

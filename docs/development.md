@@ -22,6 +22,9 @@ and the [roadmap](roadmap.md).
 | `sys-locale` | `0.3.2` | One-time OS locale lookup |
 | `serde`, `serde_json` | `1.0.229`, `1.0.154` | Settings persistence |
 | `dirs` | `5.0.1` | User config directory |
+| `re_rav1d` | `0.1.3` | AV1 decoding for AVIF, without assembly |
+| `unicode-segmentation` | `1.13.3` | Caret steps in the name field |
+| `libc`, `objc2-foundation`, `windows` | `0.2.189`, `0.3.2`, `0.62.2` | The trash of each system |
 | `tempfile` | `3.27.0` | Same-directory atomic settings and image saves |
 
 GPUI comes from the Zed repository by commit, so the first build needs network
@@ -44,6 +47,11 @@ Zed pins at that commit.
   queued commands. The only module that names GPUI types.
 - `app/collage_mode.rs` — collage state, input, and background work.
 - `collage.rs` — collage layout, placement, and rendering.
+- `avif.rs` — AVIF container, grids, alpha, colour conversion, and HDR tone curve.
+- `trash.rs` — the system trash: FreeDesktop on Linux, `NSFileManager` on macOS,
+  `ITransferSource` on Windows.
+- `text_field.rs` — one line of editable text with input-method composition.
+- `app/file_actions.rs` — rename and move to trash: dialogs, work, results.
 - `metadata.rs` — colour profiles, EXIF, and XMP. Frames keep the file's own
   colours; `Metadata::convert` makes them sRGB where they leave it (tiles,
   thumbnails, clipboard, collage, BMP, GIF).
@@ -66,7 +74,7 @@ Zed pins at that commit.
 - `comic.rs` — dynamic Book layout with cover, wide-page, and manual overrides.
 - `preload.rs` — one-worker nearest-first decoded-neighbor cache, promotion,
   cancellation, Weak identity bookkeeping.
-- `settings.rs` — schema v4, migration, validation, atomic save, locale
+- `settings.rs` — schema v5, migration, validation, atomic save, locale
   resolution.
 - `navigation.rs` — file navigation math and the sequential navigation queue.
 - `ui_state.rs` — selected index, horizontal direction, spread coverage.
@@ -128,6 +136,9 @@ bindings.
   `Tab` to it and press `Space`.
 - `G` opens and closes the collage. Inside it, drag moves the picture in a cell,
   the wheel zooms it, and `Ctrl`/`Cmd`+`S` saves a new file.
+- `F2` renames the shown file and `Delete` moves it to the trash, both through a
+  dialog; on macOS `Cmd`+`Backspace` works too. Not while editing, and not for
+  archive members. The trash dialog starts on Cancel.
 - `Escape` closes Settings first, then cancels a crop selection, then leaves the
   edit session (discarding unsaved edits), then cancels queued navigation, then
   leaves fullscreen. It never quits the app.
@@ -159,7 +170,7 @@ bindings.
 
 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) lists every crate linked
 into the release binaries on any supported platform. Regenerate its table when
-`Cargo.lock` changes. No linked crate is GPL-only: the `gpui*` crates are
+`Cargo.lock` changes, with `python3 packaging/notices.py`; CI checks it. No linked crate is GPL-only: the `gpui*` crates are
 Apache-2.0, unlike the Zed editor itself. It also points to
 the RAR fixture provenance and license under `tests/fixtures/archives/`; no
 UnRAR or native RAR code is included. The application LICENSE is WTFPL. The
@@ -307,7 +318,7 @@ separate single-file component.
 ## Settings
 
 - Settings are stored at `dirs::config_dir()/oxeye/settings.json`. The file is
-  capped at 64 KiB, must use flat schema version 4, and every field is
+  capped at 64 KiB, must use flat schema version 5, and every field is
   validated. Unknown fields and unsupported versions fall back to defaults with
   a warning.
 - Version-1 through version-3 files migrate by preserving existing custom cache
@@ -375,7 +386,8 @@ bash -n packaging/macos/package.sh
 cargo build --locked --release
 ```
 
-The two ignored real-input tests are explicit:
+`a_file_goes_to_the_real_trash` is ignored because it leaves a file in the trash;
+CI runs it on all three systems. The two ignored real-input tests are explicit:
 
 ```sh
 export OXEYE_TEST_IMAGE_ROOT=/path/to/local/images

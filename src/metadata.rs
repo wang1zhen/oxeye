@@ -56,7 +56,17 @@ impl Metadata {
     /// Reads everything a decoder offers. Broken metadata never keeps a picture
     /// from opening.
     pub fn read(decoder: &mut impl ImageDecoder, encoded: &[u8], orientation: Orientation) -> Self {
-        let icc = decoder.icc_profile().ok().flatten();
+        Self {
+            jpeg: jpeg::Source::inspect(encoded, orientation),
+            ..Self::new(
+                decoder.icc_profile().ok().flatten(),
+                decoder.exif_metadata().ok().flatten(),
+                decoder.xmp_metadata().ok().flatten(),
+            )
+        }
+    }
+
+    pub fn new(icc: Option<Vec<u8>>, exif: Option<Vec<u8>>, xmp: Option<Vec<u8>>) -> Self {
         let profile = icc
             .as_deref()
             .and_then(|bytes| ColorProfile::new_from_slice(bytes).ok())
@@ -64,9 +74,9 @@ impl Metadata {
         Self {
             to_srgb: profile.as_ref().and_then(srgb_transform),
             icc: icc.filter(|_| profile.is_some()),
-            exif: decoder.exif_metadata().ok().flatten(),
-            xmp: decoder.xmp_metadata().ok().flatten(),
-            jpeg: jpeg::Source::inspect(encoded, orientation),
+            exif,
+            xmp,
+            jpeg: None,
         }
     }
 

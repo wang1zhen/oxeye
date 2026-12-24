@@ -30,7 +30,10 @@ use crate::{
     navigation::{FixedLayout, Navigation, PageLayout},
     preload::{CacheStats, ForegroundToken, Prefetcher},
     progress::{PageOverride, ProgressStore},
-    settings::{self, AppSettings, ComicArrowDirection, Language, ReadingMode, resolve_language},
+    settings::{
+        self, AppSettings, ComicArrowDirection, FolderOrder, Language, ReadingMode,
+        resolve_language,
+    },
     spread_playback::{PageTiming, SpreadPlayback},
     thumb_ui::{CELL_WIDTH, cell_at, clamp_offset, request_range, reveal_offset, visible_range},
     thumbnails::Thumbnails,
@@ -73,6 +76,8 @@ enum Action {
     WideToggle,
     Edit,
     Collage,
+    Rename,
+    Trash,
     UndoEdit,
     FlipHorizontal,
     FlipVertical,
@@ -97,6 +102,8 @@ fn key_action(key: Key, modifiers: Modifiers) -> Option<Action> {
             Key::R => Some(Action::RotateRight),
             Key::L => Some(Action::RotateLeft),
             Key::Comma => Some(Action::Settings),
+            // What the Finder uses.
+            Key::Backspace => Some(Action::Trash),
             Key::Plus | Key::Equals => Some(Action::ZoomIn),
             Key::Minus => Some(Action::ZoomOut),
             _ => None,
@@ -125,6 +132,8 @@ fn key_action(key: Key, modifiers: Modifiers) -> Option<Action> {
         Key::Home => Some(Action::First),
         Key::End => Some(Action::Last),
         Key::Escape => Some(Action::Escape),
+        Key::F2 => Some(Action::Rename),
+        Key::Delete => Some(Action::Trash),
         Key::F11 => Some(Action::Fullscreen),
         Key::Plus | Key::Equals => Some(Action::ZoomIn),
         Key::Minus => Some(Action::ZoomOut),
@@ -149,6 +158,8 @@ fn action_allows_repeat(action: Action) -> bool {
             | Action::WideToggle
             | Action::Edit
             | Action::Collage
+            | Action::Rename
+            | Action::Trash
             | Action::UndoEdit
             | Action::FlipHorizontal
             | Action::FlipVertical
@@ -227,11 +238,12 @@ const SETTING_READING: usize = 4;
 const SETTING_AUTO_WIDE: usize = 5;
 const SETTING_ARROW: usize = 6;
 const SETTING_DETAILS: usize = 7;
-const SETTING_LANGUAGE: usize = 8;
-const SETTING_RESTORE: usize = 9;
-const SETTING_CANCEL: usize = 10;
-const SETTING_APPLY: usize = 11;
-const SETTING_COUNT: usize = 12;
+const SETTING_ORDER: usize = 8;
+const SETTING_LANGUAGE: usize = 9;
+const SETTING_RESTORE: usize = 10;
+const SETTING_CANCEL: usize = 11;
+const SETTING_APPLY: usize = 12;
+const SETTING_COUNT: usize = 13;
 
 /// Reading progress is small; one write after the page settles is enough.
 const PROGRESS_SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -346,6 +358,16 @@ fn cycled_language(language: Language) -> Language {
     }
 }
 
+fn cycled_order(order: FolderOrder) -> FolderOrder {
+    match order {
+        FolderOrder::Name => FolderOrder::Newest,
+        FolderOrder::Newest => FolderOrder::Oldest,
+        FolderOrder::Oldest => FolderOrder::Largest,
+        FolderOrder::Largest => FolderOrder::Smallest,
+        FolderOrder::Smallest => FolderOrder::Name,
+    }
+}
+
 fn toggled_arrow_direction(direction: ComicArrowDirection) -> ComicArrowDirection {
     if direction == ComicArrowDirection::RightNext {
         ComicArrowDirection::LeftNext
@@ -373,6 +395,7 @@ fn step_draft_setting(control: usize, increase: bool, draft: &mut AppSettings) {
             draft.comic_arrow_direction = toggled_arrow_direction(draft.comic_arrow_direction)
         }
         SETTING_DETAILS => draft.keep_details = !draft.keep_details,
+        SETTING_ORDER => draft.folder_order = cycled_order(draft.folder_order),
         SETTING_LANGUAGE => draft.language = cycled_language(draft.language),
         _ => {}
     }
@@ -492,6 +515,7 @@ enum Work {
         ForegroundToken,
         u32,
         ReadingMode,
+        FolderOrder,
         Vec<usize>,
         Language,
         u8,
@@ -682,6 +706,15 @@ fn editable_format(source: &SourceRef) -> Option<export::ExportFormat> {
         SourceRef::File(path) => export::format_for_path(path),
         SourceRef::Archive { name, .. } => export::format_for_path(Path::new(name)),
     }
+}
+
+/// AVIF can be edited too, but only saved in another format.
+fn can_edit(source: &SourceRef) -> bool {
+    let name = source.display_name();
+    let avif = Path::new(&name)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("avif"));
+    avif || editable_format(source).is_some()
 }
 
 fn format_label(format: export::ExportFormat) -> &'static str {
@@ -1235,11 +1268,12 @@ fn prepare(work: Work, cancelled: &AtomicBool) -> WorkResult {
         };
     }
     match work {
-        Work::Load(path, prefetch, foreground, cap, mode, spread, language, turns) => {
+        Work::Load(path, prefetch, foreground, cap, mode, order, spread, language, turns) => {
             // Scan even when decoding fails, so a corrupt first file does not trap navigation.
             let siblings = match &path {
                 SourceRef::File(file) => model::sibling_images(file)
-                    .map(|paths| paths.into_iter().map(SourceRef::File).collect()),
+                    .map(|paths| paths.into_iter().map(SourceRef::File).collect())
+                    .map(|files| model::in_order(files, order)),
                 SourceRef::Archive { .. } => catalog_for(path.path()).map(|catalog| catalog.items),
             }
             .map_err(|error| ui_text::catalog(language).open_failed(&path.to_string(), &error));
@@ -1568,6 +1602,7 @@ struct Oxeye {
     opening: Option<Opening>,
     confirm_control: usize,
     collage: collage_mode::Collage,
+    files: file_actions::FileActions,
 }
 
 impl Oxeye {
@@ -1651,6 +1686,7 @@ impl Oxeye {
             opening: None,
             confirm_control: CONFIRM_CANCEL,
             collage: collage_mode::Collage::default(),
+            files: file_actions::FileActions::default(),
             close_state: CloseState::default(),
             save_revision: 0,
             saves: Arc::new(Mutex::new(SaveQueue::default())),
@@ -1858,7 +1894,9 @@ impl Oxeye {
     fn activate_setting(&mut self, ctx: &Ctx) {
         match self.settings_control {
             SETTING_PREVIEWS | SETTING_READING | SETTING_AUTO_WIDE | SETTING_ARROW
-            | SETTING_DETAILS | SETTING_LANGUAGE => self.step_setting(self.settings_control, true),
+            | SETTING_DETAILS | SETTING_ORDER | SETTING_LANGUAGE => {
+                self.step_setting(self.settings_control, true)
+            }
             SETTING_RESTORE => self.restore_settings(),
             SETTING_CANCEL => self.close_settings(ctx),
             SETTING_APPLY => self.apply_settings(ctx),
@@ -1927,6 +1965,7 @@ impl Oxeye {
         }
         let mode_changed = reading_mode_changed(&self.settings, &draft);
         let auto_wide_changed = self.settings.auto_wide != draft.auto_wide;
+        let order_changed = self.settings.folder_order != draft.folder_order;
         let was_visible = self.settings.thumbnails_visible;
         let language = resolve_language(draft.language);
         self.settings = draft;
@@ -1936,7 +1975,10 @@ impl Oxeye {
             self.reveal_thumbnails();
             self.wake_thumbnails(ctx);
         }
-        if mode_changed || (auto_wide_changed && self.settings.reading_mode == ReadingMode::Book) {
+        if mode_changed
+            || order_changed
+            || (auto_wide_changed && self.settings.reading_mode == ReadingMode::Book)
+        {
             let _ = self.transition_to_mode(self.settings.reading_mode, ctx);
         } else {
             self.sync_prefetch(ctx);
@@ -2391,8 +2433,10 @@ impl Oxeye {
         let (sender, receiver) = mpsc::channel();
         let repaint = ctx.clone();
         let target = path.clone();
+        let order = self.settings.folder_order;
         std::thread::spawn(move || {
-            let _ = sender.send(catalog_for(&target).map(|catalog| catalog.items));
+            let listed = catalog_for(&target);
+            let _ = sender.send(listed.map(|catalog| model::in_order(catalog.items, order)));
             repaint.request_repaint();
         });
         self.opening = Some(Opening { path, receiver });
@@ -2421,13 +2465,14 @@ impl Oxeye {
     #[cfg(test)]
     fn open_path(&mut self, path: PathBuf, ctx: &Ctx) {
         if self.begin_open(ctx) {
-            let result = catalog_for(&path).map(|catalog| catalog.items);
+            let order = self.settings.folder_order;
+            let result = catalog_for(&path).map(|catalog| model::in_order(catalog.items, order));
             self.finish_open(path, result, ctx);
         }
     }
 
     fn begin_open(&mut self, ctx: &Ctx) -> bool {
-        if self.close_state.requested || self.editing() {
+        if self.close_state.requested || self.editing() || self.files.dialog.is_some() {
             return false;
         }
         self.opening = None;
@@ -2579,6 +2624,7 @@ impl Oxeye {
             foreground,
             self.tile_cap(),
             self.settings.reading_mode,
+            self.settings.folder_order,
             spread,
             self.language,
             turns,
@@ -3161,7 +3207,7 @@ impl Oxeye {
         } else {
             media.source.clone()
         };
-        if editable_format(&source).is_none() {
+        if !can_edit(&source) {
             self.set_feedback(
                 FeedbackKind::Error,
                 self.text().edit_unsupported_format.to_owned(),
@@ -3530,11 +3576,8 @@ impl Oxeye {
         }
         let path = source.path().to_path_buf();
         let Some(format) = export::format_for_path(&path) else {
-            self.set_feedback(
-                FeedbackKind::Error,
-                self.text().edit_unsupported_format.to_owned(),
-                ctx,
-            );
+            let message = self.text().format_cannot_overwrite.to_owned();
+            self.set_feedback(FeedbackKind::Error, message, ctx);
             return;
         };
         self.ask_before_save(path, format, true);
@@ -3734,6 +3777,15 @@ impl Oxeye {
     }
 
     /// After a successful overwrite the disk is the only truth: drop caches and re-decode.
+    /// Reads the thumbnails again after files have changed.
+    fn reset_thumbnails(&mut self) {
+        self.thumb_generation = self.thumb_generation.wrapping_add(1);
+        self.thumb_textures.clear();
+        self.thumb_requests.clear();
+        self.thumb_visible.clear();
+        self.thumb_stable = 0;
+    }
+
     fn finish_overwrite(&mut self, lossless: bool, ctx: &Ctx) {
         let Some(edit) = self.edit_ui.take() else {
             return;
@@ -3743,11 +3795,7 @@ impl Oxeye {
         if let Some(index) = source_index(Some(&source), &self.siblings) {
             self.page_dimensions.remove(&index);
         }
-        self.thumb_generation = self.thumb_generation.wrapping_add(1);
-        self.thumb_textures.clear();
-        self.thumb_requests.clear();
-        self.thumb_visible.clear();
-        self.thumb_stable = 0;
+        self.reset_thumbnails();
         self.settings.reading_mode = edit.restore_mode.unwrap_or(self.settings.reading_mode);
         self.display_mode = self.settings.reading_mode;
         // The edited page already contains its baked rotation on disk; reload
@@ -3897,6 +3945,8 @@ impl Oxeye {
             Action::FlipVertical => {
                 self.apply_edit_op(edit::EditOp::FlipVertical, ctx);
             }
+            Action::Rename => self.ask_for_file_action(true, ctx),
+            Action::Trash => self.ask_for_file_action(false, ctx),
             Action::SaveOverwrite => self.request_save_overwrite(ctx),
             Action::SaveAs => self.save_as(ctx),
             Action::CropApply => self.apply_crop(ctx),
@@ -3916,6 +3966,12 @@ impl Oxeye {
             if let Some(action) = settings_key_action(key, modifiers) {
                 self.perform_settings_key(action, ctx);
                 ctx.request_repaint();
+            }
+            return;
+        }
+        if self.files.dialog.is_some() {
+            if !repeat {
+                self.file_dialog_key(key, ctx);
             }
             return;
         }
@@ -4282,6 +4338,7 @@ impl Oxeye {
         self.resolve_pending_edit(ctx);
         self.poll_save(ctx);
         self.poll_collage(ctx);
+        self.poll_file_action(ctx);
         self.fill_cached_dimensions();
         self.tick(ctx);
         self.sync_prefetch(ctx);
@@ -4289,7 +4346,9 @@ impl Oxeye {
     }
 
     pub fn modal_open(&self) -> bool {
-        self.settings_draft.is_some() || self.save_confirm().is_some()
+        self.settings_draft.is_some()
+            || self.save_confirm().is_some()
+            || self.files.dialog.is_some()
     }
 
     pub fn picked_open(&mut self, purpose: PickPurpose, path: PathBuf, ctx: &Ctx) {
@@ -4379,6 +4438,7 @@ impl Oxeye {
             .as_ref()
             .is_some_and(|edit| edit.saving.is_some())
             && !self.collage.saving
+            && !self.files.running()
         {
             return false;
         }
@@ -4550,7 +4610,7 @@ impl Oxeye {
             && self.displayed.as_ref() == Some(&pending.source)
             && self.display_mode == ReadingMode::Single
             && self.other_pages.is_empty()
-            && editable_format(&pending.source).is_some();
+            && can_edit(&pending.source);
         if !source_ready {
             self.cancel_pending_edit(ctx);
             return;
@@ -4575,6 +4635,7 @@ impl Drop for Oxeye {
 }
 
 mod collage_mode;
+mod file_actions;
 #[cfg(test)]
 mod tests;
 mod ui;

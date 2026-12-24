@@ -14,6 +14,8 @@ A lightweight desktop image viewer and editor built with Rust and GPUI. It focus
 - Overwrite the original with explicit confirmation, or use Save As for PNG/JPEG/WebP/BMP/GIF. Writes are atomic; a failed save leaves the original untouched.
 - Edit animated GIFs: crop, rotate, and flip every frame at once, keeping timing and looping.
 - Collages: 2, 3, or 4 cells or your own columns, with gap, background, and per-picture fit, zoom, and rotation.
+- Read AVIF, including 10-bit and HDR pictures.
+- Rename files, move them to the trash, and sort a folder by name, date, or size.
 - Copy the current image to the clipboard.
 - Right-to-left Book mode with paired pages, automatic wide-page detection, and `W` override.
 - Resume reading progress in archives.
@@ -22,7 +24,7 @@ A lightweight desktop image viewer and editor built with Rust and GPUI. It focus
 
 ## Editing and saving
 
-- Editing supports PNG, JPEG, WebP, BMP, and GIF images, including archive members (saved as a copy only). TIFF and ICO stay read-only; Oxeye rejects editing them instead of silently flattening a multi-page file.
+- Editing supports PNG, JPEG, WebP, BMP, and GIF images, including archive members (saved as a copy only). AVIF can be edited too, but only saved in another format. TIFF and ICO stay read-only; Oxeye rejects editing them instead of silently flattening a multi-page file.
 - Edits to an animated GIF apply to every frame. GIF frames hold up to 255 colors here; frames with more are reduced, and soft transparency becomes hard. The save dialog says so.
 - `G` opens a collage of the current picture and the ones after it. Drag to move a picture in its cell, scroll to zoom. A collage is always saved as a new file.
 - Enter editing with `C`; the current display rotation is baked in once, and exiting restores the original image and direction. Crop presets are Free, 1:1, 4:3, 3:2, 16:9, and Original.
@@ -33,7 +35,7 @@ A lightweight desktop image viewer and editor built with Rust and GPUI. It focus
 
 ## Roadmap
 
-Everything up to 0.5.0 is done but not released yet. See [docs/roadmap.md](docs/roadmap.md) for details and current status.
+Everything up to 0.6.0 is done but not released yet. See [docs/roadmap.md](docs/roadmap.md) for details and current status.
 
 ## Download
 
@@ -56,6 +58,7 @@ Without a path, Oxeye opens an empty window. Use Open, `Ctrl`/`Cmd`+`O`, or drop
 ## Formats
 
 - Writable after editing: PNG, JPEG, WebP, BMP, and GIF (animated too). Oxeye asks before saving an animation in a still format.
+- Edited but saved in another format: AVIF.
 - Read-only: TIFF and ICO.
 - Archives: CBZ/ZIP, CBR/RAR, and CB7/7z are read as virtual folders without extracting files. Members can be edited into a new copy via Save As, but cannot be overwritten in place.
 - Solid RAR/7z pages may require decoding earlier pages. Progress fingerprints use archive path, length, and modification time, so same-metadata replacements can be missed.
@@ -77,6 +80,8 @@ Without a path, Oxeye opens an empty window. Use Open, `Ctrl`/`Cmd`+`O`, or drop
 | Apply / cancel crop | `Enter` / `Esc` |
 | Flip horizontally / vertically | `X` / `Y` |
 | Open / close collage | `G` |
+| Rename | `F2` |
+| Move to trash (with confirmation) | `Delete` (`Cmd`+`Backspace` also works on macOS) |
 | Undo edit | `Ctrl`+`Z` / `Cmd`+`Z` |
 | Save (overwrite, with confirmation) | `Ctrl`+`S` / `Cmd`+`S` |
 | Save As | `Ctrl`+`Shift`+`S` / `Cmd`+`Shift`+`S` |

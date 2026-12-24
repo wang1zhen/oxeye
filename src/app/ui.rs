@@ -4,20 +4,22 @@
 //! [`Oxeye::logic`] before each output frame, turns events into core calls,
 //! and executes the queued [`Command`]s.
 
-use std::{rc::Rc, time::Instant};
+use std::{ops::Range, rc::Rc, time::Instant};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, BoxShadow, ClickEvent, Context, CursorStyle, Div,
-    ElementId, Entity, ExternalPaths, FocusHandle, Hsla, KeyDownEvent, Menu, MenuItem, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, Render,
-    RenderImage, Role, ScrollEvent, SharedString, Stateful, TitlebarOptions, Window,
-    WindowAppearance, WindowBounds, WindowOptions, actions, canvas, div, fill, img, outline, point,
-    prelude::*, px, rgb, size,
+    AnyElement, App, AppContext as _, Bounds, BoxShadow, ClickEvent, ClipboardItem, ContentMask,
+    Context, CursorStyle, Div, ElementId, ElementInputHandler, Entity, EntityInputHandler,
+    ExternalPaths, FocusHandle, Hsla, KeyDownEvent, Menu, MenuItem, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, Render, RenderImage, Role,
+    ScrollEvent, ShapedLine, SharedString, Stateful, TextRun, TitlebarOptions, UTF16Selection,
+    UnderlineStyle, Window, WindowAppearance, WindowBounds, WindowOptions, actions, canvas, div,
+    fill, img, outline, point, prelude::*, px, rgb, size,
 };
 
 use super::*;
 use crate::{
     collage::{BACKGROUNDS, SHAPES, SIZES, TEMPLATES},
+    text_field::Move,
     thumb_ui::STRIP_HEIGHT,
 };
 
@@ -195,6 +197,7 @@ struct Shell {
     /// Kept open: X11 and Wayland serve a copy from the process that made it.
     clipboard: Option<arboard::Clipboard>,
     dialog_open: bool,
+    name_line: Option<NameLine>,
     /// Where the strip was laid out last.
     strip: Rect,
     /// The window is too low for the collage tools and the strip together.
@@ -455,6 +458,7 @@ impl Shell {
             thumbs: HashMap::new(),
             clipboard: None,
             dialog_open: false,
+            name_line: None,
             strip: Rect::NOTHING,
             short: false,
             started: Instant::now(),
@@ -552,8 +556,55 @@ impl Shell {
         .detach();
     }
 
+    /// Keys that edit the name. Typed characters are left alone: the system
+    /// sends them, or what an input method makes of them, as text.
+    fn name_field_key(&mut self, stroke: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
+        let modifiers = modifiers(&stroke.modifiers);
+        let Some(field) = self.app.name_field() else {
+            return false;
+        };
+        let extend = modifiers.shift;
+        match stroke.key.as_str() {
+            "left" if !modifiers.command => field.step(Move::Left, extend),
+            "right" if !modifiers.command => field.step(Move::Right, extend),
+            "home" | "left" => field.step(Move::Start, extend),
+            "end" | "right" => field.step(Move::End, extend),
+            "backspace" => field.delete(true),
+            "delete" => field.delete(false),
+            "a" if modifiers.command => field.select_all(),
+            "c" | "x" if modifiers.command => {
+                if !field.selection().is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        field.selected_text().to_owned(),
+                    ));
+                    if stroke.key == "x" {
+                        field.replace(None, "");
+                    }
+                }
+            }
+            "v" if modifiers.command => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    field.replace(None, &text);
+                }
+            }
+            _ => return false,
+        }
+        self.app.name_changed(&self.ctx);
+        true
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
+        if self.app.name_field().is_some() {
+            if self.name_field_key(stroke, cx) {
+                cx.stop_propagation();
+                return;
+            }
+            // Space is text here.
+            if !matches!(stroke.key.as_str(), "enter" | "escape" | "tab") {
+                return;
+            }
+        }
         let Some(key) = Key::from_name(&stroke.key, stroke.key_char.as_deref()) else {
             return;
         };
@@ -830,6 +881,21 @@ impl Shell {
                             .enabled(can_rotate)
                             .on(palette, cx, perform(Action::RotateLeft)),
                     )
+                    // The keys still work where there is no room for these.
+                    .when(!editing && !self.short, |row| {
+                        let ready = app.file_target().is_some_and(|source| !source.is_archive());
+                        row.child(separator(palette))
+                            .child(
+                                button("rename", text.rename, text.rename_tooltip)
+                                    .enabled(ready)
+                                    .on(palette, cx, perform(Action::Rename)),
+                            )
+                            .child(
+                                button("trash", text.trash, text.trash_tooltip)
+                                    .enabled(ready)
+                                    .on(palette, cx, perform(Action::Trash)),
+                            )
+                    })
             }))
             .child(
                 div()
@@ -935,8 +1001,11 @@ impl Shell {
             // A member of an archive has no file to replace; saying so here
             // beats failing after the confirmation.
             let archive = edit.source.is_archive();
+            let copy_only = archive || editable_format(&edit.source).is_none();
             let save_hint = if archive {
                 text.archive_cannot_overwrite
+            } else if copy_only {
+                text.format_cannot_overwrite
             } else {
                 text.save_tooltip
             };
@@ -994,7 +1063,7 @@ impl Shell {
                 .child(perform(
                     button("save", text.save, save_hint)
                         .danger()
-                        .enabled(ready && !archive),
+                        .enabled(ready && !copy_only),
                     Action::SaveOverwrite,
                 ))
                 .child(perform(
@@ -1791,6 +1860,13 @@ impl Shell {
                 text.details_tooltip,
             ),
             (
+                SETTING_ORDER,
+                text.folder_order,
+                text.order_name(draft.folder_order),
+                false,
+                text.folder_order_tooltip,
+            ),
+            (
                 SETTING_LANGUAGE,
                 text.language,
                 text.language_name(draft.language),
@@ -1957,6 +2033,309 @@ impl Shell {
     }
 }
 
+/// The line of text as it was last laid out, for the pointer and input methods.
+struct NameLine {
+    line: ShapedLine,
+    /// Where the line starts; left of the field when a long name is scrolled.
+    origin: gpui::Point<Pixels>,
+}
+
+impl Shell {
+    fn file_modal(
+        &self,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let app = &self.app;
+        let text = app.text();
+        let (source, action) = app.files.dialog.as_ref()?;
+        let name = source.display_name();
+        let folder = source
+            .path()
+            .parent()
+            .map(|parent| parent.display().to_string())
+            .unwrap_or_default();
+        let renaming = matches!(action, file_actions::Dialog::Rename(_));
+        let (title, act, hint) = if renaming {
+            (text.rename_title(&name), text.rename, text.rename_tooltip)
+        } else {
+            (text.trash_title(&name), text.trash, text.trash_tooltip)
+        };
+        let act = button("file-act", act, hint)
+            .active(app.files.act_focused)
+            .modal();
+        let panel = dialog(460., palette, window)
+            .child(label(title, 17., palette.text).font_weight(gpui::FontWeight::BOLD))
+            .child(label(folder, 11., palette.muted))
+            .when(renaming, |panel| panel.child(self.name_input(palette, cx)))
+            .when(!renaming, |panel| {
+                panel.child(label(text.trash_note, 12., palette.text))
+            })
+            .children(
+                app.files
+                    .problem
+                    .clone()
+                    .map(|problem| label(problem, 11.5, palette.error)),
+            )
+            .child(
+                row()
+                    .justify_end()
+                    .child(
+                        button("file-cancel", text.cancel, text.cancel_tooltip)
+                            .active(!app.files.act_focused)
+                            .modal()
+                            .on(palette, cx, |app, ctx| app.cancel_file_action(ctx)),
+                    )
+                    .child(if renaming { act } else { act.danger() }.on(
+                        palette,
+                        cx,
+                        |app, ctx| app.confirm_file_action(ctx),
+                    )),
+            );
+        Some(modal(panel, cx, |app, ctx| app.cancel_file_action(ctx)))
+    }
+
+    fn name_input(&self, palette: Palette, cx: &Context<Self>) -> impl IntoElement {
+        let shell = cx.entity();
+        div()
+            .id("name")
+            .role(Role::TextInput)
+            .aria_label(self.app.text().rename)
+            .h(px(32.))
+            .px(px(8.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(palette.accent)
+            .bg(palette.canvas)
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .overflow_hidden()
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|shell, event: &MouseDownEvent, _, cx| {
+                    let at = shell.name_offset(event.position);
+                    if let Some(field) = shell.app.name_field() {
+                        field.place(at, event.modifiers.shift);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        shell.update(cx, |shell, cx| {
+                            shell.paint_name(bounds, palette, window, cx);
+                        });
+                        let focus = shell.read(cx).focus.clone();
+                        window.handle_input(
+                            &focus,
+                            ElementInputHandler::new(bounds, shell.clone()),
+                            cx,
+                        );
+                    },
+                )
+                .size_full(),
+            )
+    }
+
+    fn name_offset(&self, position: gpui::Point<Pixels>) -> usize {
+        self.name_line.as_ref().map_or(0, |name| {
+            name.line.closest_index_for_x(position.x - name.origin.x)
+        })
+    }
+
+    fn paint_name(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(field) = self.app.name_field() else {
+            return;
+        };
+        let style = window.text_style();
+        let marked = field.marked().unwrap_or(0..0);
+        let length = field.text().len();
+        let run = |len, underline: bool| TextRun {
+            len,
+            font: style.font(),
+            color: palette.text,
+            background_color: None,
+            underline: underline.then_some(UnderlineStyle {
+                color: Some(palette.text),
+                thickness: px(1.),
+                wavy: false,
+            }),
+            strikethrough: None,
+        };
+        let runs: Vec<_> = [
+            run(marked.start, false),
+            run(marked.len(), true),
+            run(length - marked.end, false),
+        ]
+        .into_iter()
+        .filter(|run| run.len > 0)
+        .collect();
+        let line = window.text_system().shape_line(
+            field.text().to_owned().into(),
+            style.font_size.to_pixels(window.rem_size()),
+            &runs,
+            None,
+        );
+        let caret = line.x_for_index(field.caret());
+        // Keeps the caret in view when the name is longer than the field.
+        let hidden = (caret + px(2.) - bounds.size.width).max(px(0.));
+        let origin = point(bounds.left() - hidden, bounds.top());
+        let selection = field.selection();
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if selection.is_empty() {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(origin.x + caret, origin.y),
+                        size(px(1.5), bounds.size.height),
+                    ),
+                    palette.text,
+                ));
+            } else {
+                window.paint_quad(fill(
+                    Bounds::from_corners(
+                        point(origin.x + line.x_for_index(selection.start), bounds.top()),
+                        point(origin.x + line.x_for_index(selection.end), bounds.bottom()),
+                    ),
+                    palette.accent.opacity(0.3),
+                ));
+            }
+            if let Err(error) = line.paint(
+                origin,
+                bounds.size.height,
+                gpui::TextAlign::Left,
+                None,
+                window,
+                cx,
+            ) {
+                log::warn!("cannot draw the name: {error}");
+            }
+        });
+        self.name_line = Some(NameLine { line, origin });
+    }
+
+    fn name_changed(&mut self, cx: &mut Context<Self>) {
+        self.app.name_changed(&self.ctx);
+        cx.notify();
+    }
+}
+
+/// How the system writes into the name, input methods included.
+impl EntityInputHandler for Shell {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let field = self.app.name_field()?;
+        let bytes = field.at_utf16(range.start)..field.at_utf16(range.end);
+        *adjusted = Some(field.to_utf16(bytes.start)..field.to_utf16(bytes.end));
+        Some(field.text()[bytes].to_owned())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let field = self.app.name_field()?;
+        let selection = field.selection();
+        Some(UTF16Selection {
+            range: field.to_utf16(selection.start)..field.to_utf16(selection.end),
+            reversed: field.is_reversed(),
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        let field = self.app.shown_name_field()?;
+        let marked = field.marked()?;
+        Some(field.to_utf16(marked.start)..field.to_utf16(marked.end))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = self.app.name_field() {
+            field.unmark();
+            self.name_changed(cx);
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(field) = self.app.name_field() {
+            let range = range.map(|range| field.at_utf16(range.start)..field.at_utf16(range.end));
+            field.replace(range, text);
+            self.name_changed(cx);
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(field) = self.app.name_field() {
+            let range = range.map(|range| field.at_utf16(range.start)..field.at_utf16(range.end));
+            field.compose(range, text, selected);
+            self.name_changed(cx);
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let field = self.app.name_field()?;
+        let bytes = field.at_utf16(range.start)..field.at_utf16(range.end);
+        let name = self.name_line.as_ref()?;
+        Some(Bounds::from_corners(
+            point(
+                name.origin.x + name.line.x_for_index(bytes.start),
+                bounds.top(),
+            ),
+            point(
+                name.origin.x + name.line.x_for_index(bytes.end),
+                bounds.bottom(),
+            ),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: gpui::Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        let at = self.name_offset(point);
+        let field = self.app.name_field()?;
+        Some(field.to_utf16(at.min(field.text().len())))
+    }
+}
+
 /// Moves and releases are watched on the window, so a drag keeps working when
 /// the pointer leaves the canvas or the strip.
 fn listen_for_pointer(entity: &Entity<Shell>, window: &mut Window) {
@@ -2116,6 +2495,7 @@ impl Render for Shell {
             .child(self.footer(palette, cx))
             .children(self.settings_modal(palette, window, cx))
             .children(self.save_confirm_modal(palette, window, cx))
+            .children(self.file_modal(palette, window, cx))
     }
 }
 
