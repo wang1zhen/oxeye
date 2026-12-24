@@ -32,7 +32,7 @@
 
 ## 路线图
 
-拼图与动画 GIF 编辑已完成，随 0.4.0 提供（尚未发布）。详见 [docs/roadmap.md](docs/roadmap.md)。
+0.5.0 及之前的内容均已完成，尚未发布。详见 [docs/roadmap.md](docs/roadmap.md)。
 
 ## 下载
 

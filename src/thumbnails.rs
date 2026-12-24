@@ -484,7 +484,8 @@ fn process_one(inner: &Arc<Inner>, path: &SourceRef, epoch: u64, cancel: &Atomic
         drop(media);
         return fail(inner, path, epoch);
     };
-    let pixels = thumbnail(&frame.pixels);
+    let mut pixels = thumbnail(&frame.pixels);
+    media.metadata.convert(&mut pixels);
     // Release every full-resolution source/frame Arc before cache admission and
     // never keep one per thumbnail path.
     drop(media);
@@ -642,6 +643,7 @@ mod tests {
                 delay: Duration::ZERO,
             }],
             loop_mode: LoopMode::Once,
+            metadata: Arc::default(),
         }
     }
 
@@ -819,6 +821,7 @@ mod tests {
                     delay: Duration::ZERO,
                 }],
                 loop_mode: LoopMode::Once,
+                metadata: Arc::default(),
             })
         };
         let thumbs = Thumbnails::with_decoder(empty_prefetch(), decode, 8 * 1024 * 1024);

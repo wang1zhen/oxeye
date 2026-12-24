@@ -15,6 +15,7 @@ use image::RgbaImage;
 use crate::{
     collage::unturn,
     model::{MAX_DECODED_BYTES, MAX_SOURCE_SIDE},
+    parallel,
 };
 
 /// Pixel-space crop rectangle; coordinates are in the edited image, not the screen.
@@ -57,7 +58,7 @@ pub struct Pose {
 }
 
 impl Pose {
-    fn new((w, h): (u32, u32), turns: u8) -> Self {
+    pub fn new((w, h): (u32, u32), turns: u8) -> Self {
         Self {
             rect: PixelRect { x: 0, y: 0, w, h },
             mirrored: false,
@@ -73,7 +74,7 @@ impl Pose {
     }
 
     /// The pose after one more edit of what is shown now.
-    fn then(mut self, op: EditOp) -> Result<Self, EditError> {
+    pub fn then(mut self, op: EditOp) -> Result<Self, EditError> {
         match op {
             EditOp::RotateCw => self.turns = (self.turns + 1) % 4,
             EditOp::RotateCcw => self.turns = (self.turns + 3) % 4,
@@ -135,39 +136,22 @@ impl Pose {
 
         let mut output = RgbaImage::new(width, height);
         let row_bytes = width as usize * 4;
-        // Bands keep sideways reads within the cache and split across threads.
+        // Bands keep sideways reads within the cache.
         const BAND: usize = 64;
-        let bands = std::sync::Mutex::new(output.chunks_mut(row_bytes * BAND).enumerate());
-        let work = || {
-            loop {
-                let Some((band, pixels)) = bands.lock().expect("no panic while locked").next()
-                else {
-                    break;
-                };
-                let first = start + (band * BAND) as isize * down;
-                for left in (0..width as usize).step_by(BAND) {
-                    for (row, line) in pixels.chunks_exact_mut(row_bytes).enumerate() {
-                        let line = line.as_chunks_mut::<4>().0;
-                        let end = (left + BAND).min(line.len());
-                        let mut at = first + row as isize * down + left as isize * right;
-                        for pixel in &mut line[left..end] {
-                            *pixel = source[at as usize];
-                            at += right;
-                        }
+        parallel::chunks(&mut output, row_bytes * BAND, |band, pixels| {
+            let first = start + (band * BAND) as isize * down;
+            for left in (0..width as usize).step_by(BAND) {
+                for (row, line) in pixels.chunks_exact_mut(row_bytes).enumerate() {
+                    let line = line.as_chunks_mut::<4>().0;
+                    let end = (left + BAND).min(line.len());
+                    let mut at = first + row as isize * down + left as isize * right;
+                    for pixel in &mut line[left..end] {
+                        *pixel = source[at as usize];
+                        at += right;
                     }
                 }
             }
-        };
-        let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(8));
-        if u64::from(width) * u64::from(height) < 1 << 20 || threads == 1 {
-            work();
-        } else {
-            std::thread::scope(|scope| {
-                for _ in 0..threads {
-                    scope.spawn(work);
-                }
-            });
-        }
+        });
         Arc::new(output)
     }
 }

@@ -3569,7 +3569,7 @@ dependencies = [
 
 [[package]]
 name = "oxeye"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arboard",
  "color_quant",
@@ -3581,6 +3581,7 @@ dependencies = [
  "gpui_windows",
  "image",
  "log",
+ "moxcms",
  "rars",
  "serde",
  "serde_json",

@@ -12,6 +12,7 @@ and the [roadmap](roadmap.md).
 | `gpui`, `gpui_linux`, `gpui_macos`, `gpui_windows` | zed `610ea4b8` (v1.30.2) | Window, input, layout, painting |
 | `arboard` | `3.7.0` | Image clipboard; GPUI's Linux clipboard is text only |
 | `image` | `0.25.10` | Decoding, EXIF orientation, limits, still encoding |
+| `moxcms` | `0.8.1` | Colour profile conversion; `image` uses it too |
 | `gif` | `0.14.2` | GIF metadata, frame counting, and encoding |
 | `color_quant` | `1.1.0` | NeuQuant palettes for GIF frames over 255 colours |
 | `zip` | `9.7.0` | CBZ/ZIP virtual archive reading |
@@ -43,6 +44,13 @@ Zed pins at that commit.
   queued commands. The only module that names GPUI types.
 - `app/collage_mode.rs` — collage state, input, and background work.
 - `collage.rs` — collage layout, placement, and rendering.
+- `metadata.rs` — colour profiles, EXIF, and XMP. Frames keep the file's own
+  colours; `Metadata::convert` makes them sRGB where they leave it (tiles,
+  thumbnails, clipboard, collage, BMP, GIF).
+- `jpeg.rs` — lossless JPEG turns and crops on the stored coefficients. Baseline,
+  single-scan files only; everything else falls back to encoding. The source
+  file is hashed when decoded, so a file that changed since is never used.
+- `parallel.rs` — splits one large buffer across threads.
 - `gif_export.rs` — animated GIF encoder: changed rectangles, transparency for
   unchanged pixels, exact or quantized palettes.
 - `model.rs` — bounded image reads, static decode, GIF preflight/composition,
@@ -485,8 +493,11 @@ maintainer run `gh release edit v<version> --draft=false`.
 - TIFF and ICO cannot be edited, and archive members only saved as a copy.
 - Edits apply to every frame of a GIF; frames cannot be added, removed, or
   retimed. GIF has no partial transparency, so soft edges become hard.
-- EXIF and ICC/XMP are not preserved. A collage is not stored between runs.
-- JPEG overwrite is a lossy re-encode; WebP is lossless-only and may grow.
+- A collage is not stored between runs.
+- JPEG edits off the block grid, and all edits of progressive JPEGs, are lossy
+  re-encodes. WebP is lossless-only and may grow.
+- Everything is shown as sRGB; the monitor's own profile is not used. CMYK and
+  grey profiles are ignored and not written back.
 - The atomic write does not fsync the parent directory, so a power loss right
   after rename may not guarantee persistence.
 - macOS Unicode normalization (NFC/NFD) differences can defeat path identity

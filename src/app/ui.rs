@@ -1780,6 +1780,17 @@ impl Shell {
                 text.arrow_tooltip,
             ),
             (
+                SETTING_DETAILS,
+                text.photo_details,
+                if draft.keep_details {
+                    text.details_kept
+                } else {
+                    text.details_removed
+                },
+                draft.keep_details,
+                text.details_tooltip,
+            ),
+            (
                 SETTING_LANGUAGE,
                 text.language,
                 text.language_name(draft.language),
@@ -1854,14 +1865,7 @@ impl Shell {
         let confirm = edit.confirm.as_ref()?;
         let text = app.text();
         let control = app.confirm_control;
-        let jpeg = confirm.format == export::ExportFormat::Jpeg;
-        let warnings = save_warning_rows(
-            text,
-            confirm.format,
-            confirm.overwrite,
-            jpeg && confirm.transparent,
-            app.edit_frames() > 1,
-        );
+        let warnings = &confirm.rows;
         let path = &confirm.path;
         let name = path.file_name().map_or_else(
             || path.display().to_string(),
@@ -1904,12 +1908,12 @@ impl Shell {
                         .bg(palette.warning_bg)
                         .children(
                             warnings
-                                .into_iter()
+                                .iter()
                                 .map(|row| label(format!("•  {row}"), 11.5, palette.warning)),
                         ),
                 )
             })
-            .when(jpeg, |panel| {
+            .when(confirm.quality, |panel| {
                 panel.child(
                     setting_row(control == CONFIRM_QUALITY, palette)
                         .child(label(text.save_confirm_quality, 13., palette.text).flex_1())

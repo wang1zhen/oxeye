@@ -11,7 +11,7 @@ use std::{
 
 use image::RgbaImage;
 
-use crate::model::LoopMode;
+use crate::{metadata::Metadata, model::LoopMode, parallel};
 
 /// Widest tile texture we ever request, before clamping to the GPU limit.
 pub const MAX_TILE: u32 = 4096;
@@ -83,9 +83,19 @@ pub struct TiledFrame {
     pub tiles: Vec<Tile>,
 }
 
-/// Cuts `pixels` into tiles no wider than `cap`.
+/// Cuts an sRGB picture into tiles no wider than `cap`.
 pub fn prepare_tiles(
     pixels: &RgbaImage,
+    cap: u32,
+    cancelled: &AtomicBool,
+) -> Result<TiledFrame, String> {
+    prepare_tiles_in(pixels, &Metadata::default(), cap, cancelled)
+}
+
+/// Like [`prepare_tiles`], for pixels in the colours that `metadata` describes.
+pub fn prepare_tiles_in(
+    pixels: &RgbaImage,
+    metadata: &Metadata,
     cap: u32,
     cancelled: &AtomicBool,
 ) -> Result<TiledFrame, String> {
@@ -100,13 +110,14 @@ pub fn prepare_tiles(
         for y in sample.y..sample.y + sample.height {
             let start = (y as usize * pixels.width() as usize + sample.x as usize) * 4;
             let row = &pixels.as_raw()[start..start + sample.width as usize * 4];
-            tile.extend(
-                row.as_chunks()
-                    .0
-                    .iter()
-                    .flat_map(|&[r, g, b, a]| [b, g, r, a]),
-            );
+            tile.extend_from_slice(row);
         }
+        metadata.convert(&mut tile);
+        parallel::chunks(&mut tile, 256 * 1024, |_, chunk| {
+            for pixel in chunk.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+        });
         tiles.push(Tile {
             geometry,
             bgra: tile,

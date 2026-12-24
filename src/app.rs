@@ -6,6 +6,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -21,6 +22,7 @@ use crate::{
     comic::{ComicLayout, comic_layout},
     edit, export, gif_export,
     host::{Command, Ctx, Cursor, Key, Modifiers, PickPurpose, Pos2, Rect, Vec2, vec2},
+    metadata,
     model::{
         self, DecodePurpose,
         source::{SourceRef, archive_is_current, catalog_for},
@@ -224,11 +226,12 @@ const SETTING_PREVIEWS: usize = 3;
 const SETTING_READING: usize = 4;
 const SETTING_AUTO_WIDE: usize = 5;
 const SETTING_ARROW: usize = 6;
-const SETTING_LANGUAGE: usize = 7;
-const SETTING_RESTORE: usize = 8;
-const SETTING_CANCEL: usize = 9;
-const SETTING_APPLY: usize = 10;
-const SETTING_COUNT: usize = 11;
+const SETTING_DETAILS: usize = 7;
+const SETTING_LANGUAGE: usize = 8;
+const SETTING_RESTORE: usize = 9;
+const SETTING_CANCEL: usize = 10;
+const SETTING_APPLY: usize = 11;
+const SETTING_COUNT: usize = 12;
 
 /// Reading progress is small; one write after the page settles is enough.
 const PROGRESS_SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -369,6 +372,7 @@ fn step_draft_setting(control: usize, increase: bool, draft: &mut AppSettings) {
         SETTING_ARROW => {
             draft.comic_arrow_direction = toggled_arrow_direction(draft.comic_arrow_direction)
         }
+        SETTING_DETAILS => draft.keep_details = !draft.keep_details,
         SETTING_LANGUAGE => draft.language = cycled_language(draft.language),
         _ => {}
     }
@@ -569,13 +573,16 @@ struct SaveConfirm {
     format: export::ExportFormat,
     /// True = replace the frozen edit source; false = Save As copy.
     overwrite: bool,
-    /// Whether any pixel has alpha; scanned once, not per frame.
-    transparent: bool,
+    /// What the user should know first; worked out once, not per frame.
+    rows: Vec<&'static str>,
+    /// Whether the JPEG quality matters.
+    quality: bool,
 }
 
 /// One running `atomic_write`; the worker owns the pixels, not the UI.
 struct SaveJob {
-    receiver: Receiver<Result<(), String>>,
+    /// Whether the pixels were saved without encoding them again.
+    receiver: Receiver<Result<bool, String>>,
     overwrite: bool,
     path: PathBuf,
 }
@@ -749,24 +756,68 @@ fn same_save_target(a: &Path, b: &Path) -> bool {
     false
 }
 
-/// Save As risks shown before the worker starts, so the user can still cancel.
-fn save_risks(
-    text: &ui_text::Catalog,
+/// What decides which warnings a save needs.
+struct SaveFacts {
     format: export::ExportFormat,
+    /// Whether any pixel has alpha.
     transparent: bool,
     animated: bool,
-) -> Vec<&'static str> {
+    /// A JPEG that is only rearranged.
+    lossless: bool,
+    /// Whether the EXIF and XMP of the file are to be kept, if it has any.
+    details: Option<bool>,
+}
+
+/// Losses that need a yes even when a new file is written.
+fn save_risks(text: &ui_text::Catalog, facts: &SaveFacts) -> Vec<&'static str> {
     let mut risks = Vec::new();
-    match format {
+    match facts.format {
         export::ExportFormat::Webp => risks.push(text.save_confirm_webp),
-        export::ExportFormat::Jpeg if transparent => risks.push(text.save_confirm_transparency),
+        export::ExportFormat::Jpeg if facts.transparent => {
+            risks.push(text.save_confirm_transparency)
+        }
         export::ExportFormat::Gif => risks.push(text.save_confirm_gif),
         _ => {}
     }
-    if animated && format != export::ExportFormat::Gif {
+    if facts.animated && facts.format != export::ExportFormat::Gif {
         risks.push(text.save_confirm_one_frame);
     }
+    if facts.details == Some(true) && !metadata::holds_metadata(facts.format) {
+        risks.push(text.save_confirm_details_lost);
+    }
     risks
+}
+
+/// Writes the edited picture; true when a JPEG was only rearranged.
+fn write_edited(
+    path: &Path,
+    media: &model::LoadedMedia,
+    pose: edit::Pose,
+    pixels: &RgbaImage,
+    format: export::ExportFormat,
+    quality: u8,
+    details: bool,
+) -> Result<bool, export::ExportError> {
+    if format == export::ExportFormat::Gif && media.frames.len() > 1 {
+        return save_animation(path, media, pose).map(|()| false);
+    }
+    let metadata = &media.metadata;
+    let carried = metadata.carried(format, details, pixels.dimensions());
+    if format == export::ExportFormat::Jpeg
+        && let Some(jpeg) = metadata.jpeg.as_ref().filter(|jpeg| jpeg.allows(pose))
+        && let Ok(bytes) = model::source::read_source_bytes(&media.source, model::MAX_ENCODED_BYTES)
+        && let Some(file) = jpeg.transform(&bytes, pose, &carried, details)
+    {
+        export::atomic_write_with(path, |out| Ok(out.write_all(&file)?))?;
+        return Ok(true);
+    }
+    // A format without a profile gets the colours everyone assumes.
+    let pixels = if metadata::holds_metadata(format) {
+        std::borrow::Cow::Borrowed(pixels)
+    } else {
+        metadata.srgb(pixels)
+    };
+    export::atomic_write(path, &pixels, format, quality, &carried).map(|()| false)
 }
 
 /// Repeats the edits on every frame, one at a time.
@@ -866,25 +917,28 @@ fn indeterminate_span(phase: f32, width: f32) -> (f32, f32) {
     (start, start + thumb)
 }
 
-/// Warning rows of the save confirmation: metadata loss and irreversibility for
-/// an overwrite, plus the format-specific risk. Order is stable for reading.
+/// Everything the save confirmation says, in reading order.
 fn save_warning_rows(
     text: &ui_text::Catalog,
-    format: export::ExportFormat,
+    facts: &SaveFacts,
     overwrite: bool,
-    transparent: bool,
-    animated: bool,
 ) -> Vec<&'static str> {
     let mut rows = Vec::new();
     if overwrite {
-        rows.push(if format == export::ExportFormat::Gif {
-            text.save_confirm_warning_gif
-        } else {
-            text.save_confirm_warning
-        });
+        if facts.format == export::ExportFormat::Gif {
+            rows.push(text.save_confirm_warning_gif);
+        } else if metadata::holds_metadata(facts.format) {
+            rows.extend(facts.details.map(|keep| match keep {
+                true => text.save_confirm_details_kept,
+                false => text.save_confirm_details_removed,
+            }));
+        }
         rows.push(text.save_confirm_irreversible);
     }
-    rows.extend(save_risks(text, format, transparent, animated));
+    if facts.lossless {
+        rows.push(text.save_confirm_lossless);
+    }
+    rows.extend(save_risks(text, facts));
     rows
 }
 
@@ -1125,7 +1179,12 @@ fn prepare_frame(
             &rotated
         }
     };
-    let tiled = Arc::new(prepare_tiles(pixels, cap, cancelled)?);
+    let tiled = Arc::new(viewer::prepare_tiles_in(
+        pixels,
+        &media.metadata,
+        cap,
+        cancelled,
+    )?);
     Ok(Prepared {
         dimensions: tiled.dimensions,
         media,
@@ -1799,7 +1858,7 @@ impl Oxeye {
     fn activate_setting(&mut self, ctx: &Ctx) {
         match self.settings_control {
             SETTING_PREVIEWS | SETTING_READING | SETTING_AUTO_WIDE | SETTING_ARROW
-            | SETTING_LANGUAGE => self.step_setting(self.settings_control, true),
+            | SETTING_DETAILS | SETTING_LANGUAGE => self.step_setting(self.settings_control, true),
             SETTING_RESTORE => self.restore_settings(),
             SETTING_CANCEL => self.close_settings(ctx),
             SETTING_APPLY => self.apply_settings(ctx),
@@ -3035,15 +3094,17 @@ impl Oxeye {
         else {
             return;
         };
-        let mut pages = vec![frame.pixels.as_ref()];
+        let shown = self.media.as_ref().expect("its frame was just found");
+        let mut pages = vec![shown.metadata.srgb(&frame.pixels)];
         if self.display_mode == ReadingMode::Book {
             pages.extend(self.other_pages.iter().filter_map(|page| {
                 page.media
                     .frames
                     .get(page.frame)
-                    .map(|frame| frame.pixels.as_ref())
+                    .map(|frame| page.media.metadata.srgb(&frame.pixels))
             }));
         }
+        let pages: Vec<&RgbaImage> = pages.iter().map(AsRef::as_ref).collect();
         let Some((pixels, fallback)) =
             viewer::copy_pixels(&pages, self.rotation.displayed, viewer::COPY_SPREAD_LIMIT)
         else {
@@ -3244,6 +3305,7 @@ impl Oxeye {
             return;
         };
         let source = edit.source.clone();
+        let metadata = Arc::clone(&edit.original_media.metadata);
         let pixels = Arc::clone(edit.session.preview());
         let media = Arc::new(model::LoadedMedia {
             source,
@@ -3252,6 +3314,7 @@ impl Oxeye {
                 delay: Duration::ZERO,
             }],
             loop_mode: model::LoopMode::Once,
+            metadata,
         });
         let cancelled = AtomicBool::new(false);
         let prepared = prepare_frame(media, 0, 0, false, self.tile_cap(), &cancelled);
@@ -3477,15 +3540,37 @@ impl Oxeye {
         self.ask_before_save(path, format, true);
     }
 
+    fn save_facts(&self, edit: &EditUi, format: export::ExportFormat) -> SaveFacts {
+        let metadata = &edit.original_media.metadata;
+        SaveFacts {
+            format,
+            transparent: format == export::ExportFormat::Jpeg
+                && export::has_transparency(edit.session.preview()),
+            animated: edit.original_media.frames.len() > 1,
+            lossless: format == export::ExportFormat::Jpeg
+                && metadata
+                    .jpeg
+                    .as_ref()
+                    .is_some_and(|jpeg| jpeg.allows(edit.session.pose())),
+            details: metadata.has_details().then_some(self.settings.keep_details),
+        }
+    }
+
     fn ask_before_save(&mut self, path: PathBuf, format: export::ExportFormat, overwrite: bool) {
+        let Some(edit) = self.edit_ui.as_ref() else {
+            return;
+        };
+        let facts = self.save_facts(edit, format);
+        let confirm = SaveConfirm {
+            rows: save_warning_rows(self.text(), &facts, overwrite),
+            quality: format == export::ExportFormat::Jpeg && !facts.lossless,
+            path,
+            format,
+            overwrite,
+        };
+        self.confirm_control = CONFIRM_CANCEL;
         if let Some(edit) = self.edit_ui.as_mut() {
-            self.confirm_control = CONFIRM_CANCEL;
-            edit.confirm = Some(SaveConfirm {
-                transparent: export::has_transparency(edit.session.preview()),
-                path,
-                format,
-                overwrite,
-            });
+            edit.confirm = Some(confirm);
         }
     }
 
@@ -3548,12 +3633,8 @@ impl Oxeye {
             self.ask_before_save(path, format, true);
             return;
         }
-        let transparent = self
-            .edit_ui
-            .as_ref()
-            .is_some_and(|edit| export::has_transparency(edit.session.preview()));
-        let animated = self.edit_frames() > 1;
-        if !save_risks(self.text(), format, transparent, animated).is_empty() {
+        let facts = self.save_facts(edit, format);
+        if !save_risks(self.text(), &facts).is_empty() {
             self.ask_before_save(path, format, false);
             return;
         }
@@ -3583,19 +3664,15 @@ impl Oxeye {
         }
         let pixels = Arc::clone(edit.session.preview());
         let quality = edit.quality;
-        let animation = (format == export::ExportFormat::Gif
-            && edit.original_media.frames.len() > 1)
-            .then(|| (Arc::clone(&edit.original_media), edit.session.pose()));
+        let pose = edit.session.pose();
+        let media = Arc::clone(&edit.original_media);
+        let details = self.settings.keep_details;
         let (sender, receiver) = mpsc::channel();
         let repaint = ctx.clone();
         let target = path.clone();
         std::thread::spawn(move || {
-            let result = match animation {
-                Some((media, pose)) => save_animation(&target, &media, pose),
-                None => export::atomic_write(&target, &pixels, format, quality),
-            }
-            .map_err(|error| error.to_string());
-            let _ = sender.send(result);
+            let result = write_edited(&target, &media, pose, &pixels, format, quality, details);
+            let _ = sender.send(result.map_err(|error| error.to_string()));
             repaint.request_repaint();
         });
         edit.saving = Some(SaveJob {
@@ -3628,9 +3705,12 @@ impl Oxeye {
         edit.saving = None;
         let success = outcome.is_ok();
         match outcome {
-            Ok(()) if overwrite => self.finish_overwrite(ctx),
-            Ok(()) => {
+            Ok(lossless) if overwrite => self.finish_overwrite(lossless, ctx),
+            Ok(lossless) => {
                 let mut message = self.text().saved_as(&path.display().to_string());
+                if lossless {
+                    message.push_str(self.text().saved_lossless);
+                }
                 let same_directory =
                     !source.is_archive() && source.path().parent() == path.parent();
                 if same_directory {
@@ -3654,7 +3734,7 @@ impl Oxeye {
     }
 
     /// After a successful overwrite the disk is the only truth: drop caches and re-decode.
-    fn finish_overwrite(&mut self, ctx: &Ctx) {
+    fn finish_overwrite(&mut self, lossless: bool, ctx: &Ctx) {
         let Some(edit) = self.edit_ui.take() else {
             return;
         };
@@ -3675,7 +3755,11 @@ impl Oxeye {
         // old turns there would rotate every page a second time.
         self.load(ctx, source, false);
         self.reveal_thumbnails();
-        self.set_feedback(FeedbackKind::Success, self.text().saved.to_owned(), ctx);
+        let mut message = self.text().saved.to_owned();
+        if lossless {
+            message.push_str(self.text().saved_lossless);
+        }
+        self.set_feedback(FeedbackKind::Success, message, ctx);
     }
 
     fn perform(&mut self, action: Action, viewport: Rect, ctx: &Ctx) {
@@ -3875,9 +3959,7 @@ impl Oxeye {
     }
 
     fn perform_confirm_key(&mut self, action: ConfirmKey, ctx: &Ctx) {
-        let jpeg = self
-            .save_confirm()
-            .is_some_and(|confirm| confirm.format == export::ExportFormat::Jpeg);
+        let jpeg = self.save_confirm().is_some_and(|confirm| confirm.quality);
         match action {
             ConfirmKey::Move(backwards) => {
                 let step = if backwards { CONFIRM_COUNT - 1 } else { 1 };

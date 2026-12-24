@@ -462,7 +462,8 @@ impl Oxeye {
                 sources[index].as_ref().map(decode).transpose()
             })
             .and_then(|image| {
-                export::atomic_write(&path, &image, format, export::JPEG_QUALITY_DEFAULT)
+                let plain = metadata::Carried::default();
+                export::atomic_write(&path, &image, format, export::JPEG_QUALITY_DEFAULT, &plain)
                     .map_err(|error| error.to_string())
             });
             let _ = sender.send(Done::Saved(path, result));
@@ -603,7 +604,11 @@ impl Oxeye {
 fn decode(source: &SourceRef) -> Result<Arc<RgbaImage>, String> {
     let never = AtomicBool::new(false);
     let mut media = model::load_media_for_source(source, &never, DecodePurpose::Still)?;
-    Ok(media.frames.swap_remove(0).pixels)
+    let mut pixels = media.frames.swap_remove(0).pixels;
+    media
+        .metadata
+        .convert(Arc::<RgbaImage>::make_mut(&mut pixels));
+    Ok(pixels)
 }
 
 #[cfg(test)]

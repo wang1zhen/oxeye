@@ -92,7 +92,8 @@ fn test_app_at(progress: &Path) -> Oxeye {
 }
 
 pub(super) fn wait_until(mut condition: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // Slow machines need a while for full-size work in unoptimized builds.
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !condition() {
         assert!(Instant::now() < deadline, "background UI work timed out");
         std::thread::sleep(Duration::from_millis(2));
@@ -1806,6 +1807,7 @@ fn settings_controls_cycle_and_restore_resets_all_fields() {
         thumbnails_visible: false,
         reading_mode: settings::ReadingMode::Book,
         auto_wide: false,
+        keep_details: false,
         comic_arrow_direction: settings::ComicArrowDirection::LeftNext,
         language: Language::Japanese,
     };
@@ -2071,6 +2073,7 @@ fn media(pixels: Arc<RgbaImage>) -> Arc<model::LoadedMedia> {
             delay: Duration::ZERO,
         }],
         loop_mode: model::LoopMode::Once,
+        metadata: Arc::default(),
     })
 }
 
@@ -2127,6 +2130,7 @@ fn animated_media(
             })
             .collect(),
         loop_mode,
+        metadata: Arc::default(),
     })
 }
 
@@ -2173,6 +2177,7 @@ fn stale_playback_frame_is_replaced_with_requested_rotation() {
     let media = Arc::new(model::LoadedMedia {
         source: model::source::SourceRef::file(Path::new("clock.gif")),
         loop_mode: model::LoopMode::Infinite,
+        metadata: Arc::default(),
         frames: (0..3)
             .map(|_| model::MediaFrame {
                 pixels: Arc::new(RgbaImage::new(1, 1)),
@@ -2224,6 +2229,7 @@ fn rotating_animation_prepares_only_the_requested_frame_without_resetting_progre
         source: model::source::SourceRef::file(Path::new("animation.gif")),
         frames,
         loop_mode: model::LoopMode::Finite(2),
+        metadata: Arc::default(),
     });
     let clock = Playback::new(
         media.frames.iter().map(|frame| frame.delay),
@@ -2874,6 +2880,7 @@ fn edit_rejects_read_only_formats_and_archive_overwrite() {
                 delay: Duration::ZERO,
             }],
             loop_mode: model::LoopMode::Once,
+            metadata: Arc::default(),
         }));
         app.selected = Some(source.clone());
         app.displayed = Some(source.clone());
@@ -3373,27 +3380,39 @@ fn indeterminate_progress_span_stays_inside_its_track() {
     assert!((clamped.0 - 70.).abs() < 1e-4 && (clamped.1 - 100.).abs() < 1e-4);
 }
 
-#[test]
-fn save_warnings_cover_metadata_undo_and_format_risks() {
-    for catalog in [&ui_text::EN, &ui_text::ZH, &ui_text::JA] {
-        let overwrite = save_warning_rows(catalog, export::ExportFormat::Jpeg, true, true, false);
-        assert_eq!(overwrite.len(), 3);
-        assert_eq!(overwrite[0], catalog.save_confirm_warning);
-        assert_eq!(overwrite[1], catalog.save_confirm_irreversible);
-        assert_eq!(overwrite[2], catalog.save_confirm_transparency);
-
-        let copy = save_warning_rows(catalog, export::ExportFormat::Webp, false, true, false);
-        assert_eq!(copy, vec![catalog.save_confirm_webp]);
-
-        assert!(
-            save_warning_rows(catalog, export::ExportFormat::Png, false, true, false).is_empty(),
-            "a plain copy has no overwrite or format-specific warning to show"
-        );
+fn facts(format: export::ExportFormat) -> SaveFacts {
+    SaveFacts {
+        format,
+        transparent: false,
+        animated: false,
+        lossless: false,
+        details: None,
     }
-    assert_ne!(
-        save_warning_rows(&ui_text::EN, export::ExportFormat::Png, true, false, false),
-        save_warning_rows(&ui_text::ZH, export::ExportFormat::Png, true, false, false)
-    );
+}
+
+#[test]
+fn save_warnings_cover_details_undo_and_format_risks() {
+    use export::ExportFormat::{Gif, Jpeg, Png};
+    for text in [&ui_text::EN, &ui_text::ZH, &ui_text::JA] {
+        let rows = |facts: SaveFacts| save_warning_rows(text, &facts, true);
+        assert_eq!(rows(facts(Png)), [text.save_confirm_irreversible]);
+        let details = |details, format| SaveFacts {
+            details: Some(details),
+            ..facts(format)
+        };
+        assert_eq!(rows(details(true, Png))[0], text.save_confirm_details_kept);
+        assert_eq!(
+            rows(details(false, Png))[0],
+            text.save_confirm_details_removed
+        );
+        assert_eq!(rows(facts(Gif))[0], text.save_confirm_warning_gif);
+        let lossless = SaveFacts {
+            lossless: true,
+            ..facts(Jpeg)
+        };
+        assert_eq!(rows(lossless)[1], text.save_confirm_lossless);
+        assert!(save_warning_rows(text, &facts(Png), false).is_empty());
+    }
 }
 
 #[test]
@@ -3438,6 +3457,7 @@ fn pending_edit_is_cancelled_when_the_source_changes_before_commit() {
             delay: Duration::ZERO,
         }],
         loop_mode: model::LoopMode::Once,
+        metadata: Arc::default(),
     }));
     app.resolve_pending_edit(&ctx);
     assert!(app.edit_pending.is_none());
@@ -3459,7 +3479,18 @@ fn opening_another_file_cancels_the_pending_edit_and_restores_the_mode() {
 #[test]
 fn save_as_risks_are_decided_before_starting_a_worker() {
     let text = &ui_text::EN;
-    use export::ExportFormat::{Gif, Jpeg, Png, Webp};
+    use export::ExportFormat::{Bmp, Gif, Jpeg, Png, Webp};
+    let risks = |format, transparent, animated, details| {
+        save_risks(
+            text,
+            &SaveFacts {
+                transparent,
+                animated,
+                details,
+                ..facts(format)
+            },
+        )
+    };
     for (format, transparent, animated, expected) in [
         (Webp, false, false, vec![text.save_confirm_webp]),
         (Jpeg, true, false, vec![text.save_confirm_transparency]),
@@ -3469,8 +3500,15 @@ fn save_as_risks_are_decided_before_starting_a_worker() {
         (Gif, false, true, vec![text.save_confirm_gif]),
         (Gif, false, false, vec![text.save_confirm_gif]),
     ] {
-        assert_eq!(save_risks(text, format, transparent, animated), expected);
+        assert_eq!(risks(format, transparent, animated, None), expected);
     }
+    assert_eq!(
+        risks(Bmp, false, false, Some(true)),
+        [text.save_confirm_details_lost]
+    );
+    // Nobody asked to keep them, so there is nothing to warn about.
+    assert!(risks(Bmp, false, false, Some(false)).is_empty());
+    assert!(risks(Png, false, false, Some(true)).is_empty());
 }
 
 #[test]
@@ -3490,7 +3528,7 @@ fn close_waits_for_a_running_image_save() {
     app.request_close(&ctx);
     assert!(app.close_after_save);
     assert!(!app.close_state.requested);
-    sender.send(Ok(())).unwrap();
+    sender.send(Ok(false)).unwrap();
     app.poll_save(&ctx);
     assert!(!app.close_after_save);
 }
@@ -3645,6 +3683,7 @@ fn fixture_media(source: SourceRef, pixels: Arc<RgbaImage>) -> Arc<model::Loaded
             delay: Duration::ZERO,
         }],
         loop_mode: model::LoopMode::Once,
+        metadata: Arc::default(),
     })
 }
 
@@ -3674,11 +3713,18 @@ fn overwrite_reload_applies_the_baked_rotation_only_once() {
     app.begin_edit(&ctx, rotation, None, source.clone(), false);
     let saved = (**app.edit_ui.as_ref().unwrap().session.preview()).clone();
     assert_eq!(saved.dimensions(), (3, 4));
-    export::atomic_write(&path, &saved, export::ExportFormat::Png, 90).unwrap();
+    export::atomic_write(
+        &path,
+        &saved,
+        export::ExportFormat::Png,
+        90,
+        &metadata::Carried::default(),
+    )
+    .unwrap();
 
     // Hold the loader so the reload request is inspectable.
     app.loader.running = true;
-    app.finish_overwrite(&ctx);
+    app.finish_overwrite(false, &ctx);
     assert_eq!(
         app.rotation.displayed, 0,
         "an overwrite must not keep the pre-edit display rotation"
@@ -3782,6 +3828,7 @@ fn cancelling_a_committed_pending_edit_rebuilds_the_book_view() {
             })
             .collect(),
         loop_mode: model::LoopMode::Once,
+        metadata: Arc::default(),
     }));
     // The user moved on while the page was loading.
     app.selected = Some(SourceRef::file(Path::new("other.png")));
@@ -3883,4 +3930,46 @@ fn crop_drag_selects_first_then_moves_and_double_click_resets() {
 
     app.canvas_press(at(0.5, 0.5), 2, &ctx);
     assert_eq!(rect(&app), full);
+}
+
+#[test]
+fn a_turned_jpeg_is_saved_without_encoding_it_again() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("photo.jpg");
+    std::fs::write(
+        &path,
+        include_bytes!("../../tests/fixtures/jpeg/subsampled.jpg"),
+    )
+    .unwrap();
+    let source = SourceRef::file(&path);
+    let load = |source: &SourceRef| {
+        model::load_media_for_source(source, &AtomicBool::new(false), DecodePurpose::Still).unwrap()
+    };
+    let media = load(&source);
+    let rect = edit::PixelRect {
+        x: 0,
+        y: 0,
+        w: 32,
+        h: 16,
+    };
+    let whole = edit::Pose::new((40, 24), 0)
+        .then(edit::EditOp::Crop(rect))
+        .unwrap();
+    let turned = whole.then(edit::EditOp::RotateCw).unwrap();
+    let save = |pose: edit::Pose, name: &str| {
+        let target = dir.path().join(name);
+        let pixels = pose.bake(&media.frames[0].pixels);
+        let format = export::format_for_path(&target).unwrap();
+        let lossless = write_edited(&target, &media, pose, &pixels, format, 90, true).unwrap();
+        let saved = load(&SourceRef::file(&target));
+        assert_eq!(saved.frames[0].pixels.dimensions(), pose.dimensions());
+        lossless
+    };
+    assert!(save(turned, "turned.jpg"));
+    assert!(!save(turned, "turned.png"));
+    // The bottom row is a partial unit, so this one has to be encoded.
+    let sideways = edit::Pose::new((40, 24), 0)
+        .then(edit::EditOp::RotateCw)
+        .unwrap();
+    assert!(!save(sideways, "sideways.jpg"));
 }

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 /// Upper bound for the settings file. Anything larger is refused unread.
 const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
 /// The on-disk schema version written by this build.
-const SETTINGS_VERSION: u32 = 4;
+const SETTINGS_VERSION: u32 = 5;
 /// Oldest on-disk schema version still understood.
 const MIN_SETTINGS_VERSION: u32 = 1;
 /// Default preload count in each direction.
@@ -119,6 +119,8 @@ pub struct AppSettings {
     pub reading_mode: ReadingMode,
     /// Automatically show wide pages alone in book layout.
     pub auto_wide: bool,
+    /// Whether saved pictures keep EXIF and XMP.
+    pub keep_details: bool,
     /// Whether the right or left arrow advances in book mode.
     pub comic_arrow_direction: ComicArrowDirection,
     /// UI language, or Automatic to follow the system locale.
@@ -132,6 +134,7 @@ impl Default for AppSettings {
             thumbnails_visible: true,
             reading_mode: ReadingMode::default(),
             auto_wide: true,
+            keep_details: true,
             comic_arrow_direction: ComicArrowDirection::default(),
             language: Language::default(),
         }
@@ -174,6 +177,8 @@ struct SettingsFile {
     reading_mode: ReadingMode,
     #[serde(default = "default_true")]
     auto_wide: bool,
+    #[serde(default = "default_true")]
+    keep_details: bool,
     #[serde(default)]
     comic_arrow_direction: ComicArrowDirection,
     #[serde(default)]
@@ -190,6 +195,7 @@ impl SettingsFile {
             thumbnails_visible: settings.thumbnails_visible,
             reading_mode: settings.reading_mode,
             auto_wide: settings.auto_wide,
+            keep_details: settings.keep_details,
             comic_arrow_direction: settings.comic_arrow_direction,
             language: settings.language,
         }
@@ -205,6 +211,7 @@ impl SettingsFile {
             thumbnails_visible: self.thumbnails_visible,
             reading_mode: self.reading_mode,
             auto_wide: self.auto_wide,
+            keep_details: self.keep_details,
             comic_arrow_direction: self.comic_arrow_direction,
             language: self.language,
         }
@@ -443,6 +450,7 @@ mod tests {
             thumbnails_visible: false,
             reading_mode: ReadingMode::Book,
             auto_wide: false,
+            keep_details: false,
             comic_arrow_direction: ComicArrowDirection::LeftNext,
             language: Language::Japanese,
         };
@@ -453,19 +461,20 @@ mod tests {
 
         let written: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(written["version"], 4);
+        assert_eq!(written["version"], 5);
         assert_eq!(written["before"], 3);
         assert_eq!(written["after"], 7);
         assert_eq!(written["memory_mib"], 128);
         assert_eq!(written["thumbnails_visible"], false);
         assert_eq!(written["reading_mode"], "book");
         assert_eq!(written["auto_wide"], false);
+        assert_eq!(written["keep_details"], false);
         assert_eq!(written["comic_arrow_direction"], "left_next");
         assert_eq!(written["language"], "japanese");
     }
 
     #[test]
-    fn version_four_round_trips_each_language() {
+    fn every_language_round_trips() {
         let dir = TempDir::new();
         let path = dir.path().join("settings.json");
         for (language, expected) in [
@@ -484,7 +493,7 @@ mod tests {
             assert_eq!(loaded.warning, None);
             let written: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            assert_eq!(written["version"], 4);
+            assert_eq!(written["version"], 5);
             assert_eq!(written["auto_wide"], true);
             assert_eq!(written["language"], expected);
         }
@@ -536,6 +545,7 @@ mod tests {
                 thumbnails_visible: false,
                 reading_mode: ReadingMode::Book,
                 auto_wide: true,
+                keep_details: true,
                 comic_arrow_direction: ComicArrowDirection::LeftNext,
                 language: Language::Automatic,
             }
@@ -563,6 +573,7 @@ mod tests {
                 thumbnails_visible: false,
                 reading_mode: ReadingMode::Book,
                 auto_wide: true,
+                keep_details: true,
                 comic_arrow_direction: ComicArrowDirection::LeftNext,
                 language: Language::Japanese,
             }
@@ -572,7 +583,7 @@ mod tests {
         assert_eq!(load_settings_from(&path).settings, loaded.settings);
         let written: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(written["version"], 4);
+        assert_eq!(written["version"], 5);
         assert_eq!(written["auto_wide"], true);
     }
 
@@ -608,7 +619,7 @@ mod tests {
         assert_eq!(loaded.settings, AppSettings::default());
         assert!(loaded.warning.is_some());
 
-        let future = br#"{"version":5,"before":1,"after":1,"memory_mib":1}"#;
+        let future = br#"{"version":6,"before":1,"after":1,"memory_mib":1}"#;
         std::fs::write(&path, future).unwrap();
         let loaded = load_settings_from(&path);
         assert_eq!(loaded.settings, AppSettings::default());
@@ -667,7 +678,7 @@ mod tests {
         let dir = TempDir::new();
         let path = dir.path().join("settings.json");
         let original =
-            br#"{"version":5,"before":2,"after":3,"memory_mib":128,"language":"japanese"}"#;
+            br#"{"version":6,"before":2,"after":3,"memory_mib":128,"language":"japanese"}"#;
         std::fs::write(&path, original).unwrap();
 
         let loaded = load_settings_from(&path);

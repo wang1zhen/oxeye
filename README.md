@@ -28,11 +28,12 @@ A lightweight desktop image viewer and editor built with Rust and GPUI. It focus
 - Enter editing with `C`; the current display rotation is baked in once, and exiting restores the original image and direction. Crop presets are Free, 1:1, 4:3, 3:2, 16:9, and Original.
 - `Ctrl`/`Cmd`+`S` overwrites the original only after a confirmation that names the full path and target format. `Ctrl`/`Cmd`+`Shift`+`S` writes a copy; an unknown extension is an error, not a guessed format.
 - Overwriting uses a same-directory temporary file, `fsync`, and an atomic rename. Cancelling or failing a save leaves the original bytes and permissions unchanged.
-- EXIF and ICC/XMP metadata are not preserved. JPEG is re-encoded lossily (quality defaults to 90); WebP is written lossless and may become larger.
+- PNG, JPEG, and WebP files keep their color profile, EXIF, and XMP. The orientation is corrected and embedded previews, which could still show what you cropped away, are removed. Settings can remove EXIF and XMP (camera, date, location) instead. BMP and GIF cannot hold any of this; their colors are converted to sRGB.
+- Rotating, flipping, or cropping a JPEG along its block grid (8 or 16 pixels) loses no quality at all, and the save dialog says when that applies. Other JPEG edits are re-encoded (quality defaults to 90). WebP is written lossless and may become larger.
 
 ## Roadmap
 
-Collages and animated GIF editing are done and ship with 0.4.0, which is not released yet. See [docs/roadmap.md](docs/roadmap.md) for details and current status.
+Everything up to 0.5.0 is done but not released yet. See [docs/roadmap.md](docs/roadmap.md) for details and current status.
 
 ## Download
 

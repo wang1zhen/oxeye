@@ -13,16 +13,18 @@
 - Not tagged or released. The remaining checks need real hardware; see
   [development notes](development.md#verification).
 
+## Unreleased: 0.5.0
+
+- Saved PNG, JPEG, and WebP files keep EXIF, XMP, and the ICC profile, corrected
+  for the edit. A setting removes EXIF and XMP instead.
+- Pictures with an RGB profile are shown, previewed, and copied in their real
+  colours.
+- JPEG turns, flips, and crops along the block grid rearrange the stored data
+  without encoding it again.
+
 ## Next
 
 Each milestone ships on its own, and later ones may be reordered.
-
-**0.5.0 — saving loses nothing by surprise**
-
-- Keep EXIF, XMP, and ICC profiles when saving, with the orientation tag
-  corrected. An option removes location and other metadata instead.
-- Show images with an embedded colour profile in their real colours.
-- Offer lossless JPEG rotation and flips where the dimensions allow it.
 
 **0.6.0 — looking after a folder**
 
@@ -116,8 +118,10 @@ Each milestone ships on its own, and later ones may be reordered.
 
 - TIFF and ICO cannot be edited, and archive members only saved as a copy.
 - GIF edits apply to every frame; frames cannot be added, removed, or retimed.
-- Editing drops EXIF and ICC/XMP. JPEG overwrite is a lossy
-  re-encode; WebP is lossless-only and may grow.
+- JPEG edits off the block grid, and all edits of progressive JPEGs, are lossy
+  re-encodes. WebP is lossless-only and may grow.
+- Colours are shown as sRGB whatever the monitor's own profile says. CMYK and
+  grey profiles are ignored.
 - The atomic write does not fsync the parent directory, so a power loss right
   after rename may not guarantee persistence.
 - macOS Unicode normalization (NFC/NFD) differences can defeat path identity

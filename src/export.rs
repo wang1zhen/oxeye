@@ -7,7 +7,7 @@
 //! - WebP can only be written **lossless** by `image` 0.25.10, so photographic sources may grow.
 //! - JPEG has no alpha; `JpegEncoder::encode_image` drops it while encoding.
 //! - BMP keeps RGBA8 as a 32-bit BITMAPV4 (BGRA + alpha mask), so alpha survives a round trip.
-//! - Metadata (EXIF/ICC/XMP) is never carried over.
+//! - The colour profile, EXIF, and XMP go into PNG, JPEG, and WebP only.
 //! - A still GIF keeps at most 255 exact colours and one-bit transparency.
 
 use std::fmt;
@@ -22,6 +22,7 @@ use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::{ExtendedColorType, ImageEncoder, ImageError, RgbaImage};
 
+use crate::metadata::Carried;
 use crate::model::{LoopMode, MAX_DECODED_BYTES, MAX_SOURCE_SIDE};
 
 /// Default JPEG quality for overwrite/Save As.
@@ -148,6 +149,21 @@ fn validate(img: &RgbaImage) -> Result<(), ExportError> {
     }
 }
 
+fn attach(encoder: &mut impl ImageEncoder, carried: &Carried) -> Result<(), ImageError> {
+    if let Some(icc) = &carried.icc {
+        encoder
+            .set_icc_profile(icc.clone())
+            .map_err(ImageError::Unsupported)?;
+    }
+    // One JPEG segment has to hold all of it.
+    if let Some(exif) = carried.exif.as_ref().filter(|exif| exif.len() < 65_000) {
+        encoder
+            .set_exif_metadata(exif.clone())
+            .map_err(ImageError::Unsupported)?;
+    }
+    Ok(())
+}
+
 /// Encodes `img` into `w` without touching the filesystem.
 ///
 /// PNG/WebP/BMP receive the RGBA8 buffer unchanged (WebP is lossless-only, BMP stores
@@ -159,28 +175,38 @@ pub fn encode_to(
     img: &RgbaImage,
     fmt: ExportFormat,
     quality: u8,
+    carried: &Carried,
 ) -> Result<(), ExportError> {
+    if carried.xmp.is_some() {
+        // The encoders cannot write XMP, so it is put into the finished file.
+        let mut file = Vec::new();
+        let rest = Carried {
+            icc: carried.icc.clone(),
+            exif: carried.exif.clone(),
+            xmp: None,
+        };
+        encode_to(&mut file, img, fmt, quality, &rest)?;
+        w.write_all(&carried.add_xmp(file, fmt, img.dimensions()))?;
+        w.flush()?;
+        return Ok(());
+    }
     validate(img)?;
     let (width, height) = img.dimensions();
     match fmt {
         ExportFormat::Png => {
-            PngEncoder::new(&mut *w).write_image(
-                img.as_raw(),
-                width,
-                height,
-                ExtendedColorType::Rgba8,
-            )?;
+            let mut encoder = PngEncoder::new(&mut *w);
+            attach(&mut encoder, carried)?;
+            encoder.write_image(img.as_raw(), width, height, ExtendedColorType::Rgba8)?;
         }
         ExportFormat::Jpeg => {
-            JpegEncoder::new_with_quality(&mut *w, clamp_quality(quality)).encode_image(img)?;
+            let mut encoder = JpegEncoder::new_with_quality(&mut *w, clamp_quality(quality));
+            attach(&mut encoder, carried)?;
+            encoder.encode_image(img)?;
         }
         ExportFormat::Webp => {
-            WebPEncoder::new_lossless(&mut *w).write_image(
-                img.as_raw(),
-                width,
-                height,
-                ExtendedColorType::Rgba8,
-            )?;
+            let mut encoder = WebPEncoder::new_lossless(&mut *w);
+            attach(&mut encoder, carried)?;
+            encoder.write_image(img.as_raw(), width, height, ExtendedColorType::Rgba8)?;
         }
         ExportFormat::Bmp => {
             let mut encoder = BmpEncoder::new(&mut *w);
@@ -211,10 +237,11 @@ pub fn atomic_write(
     img: &RgbaImage,
     fmt: ExportFormat,
     quality: u8,
+    carried: &Carried,
 ) -> Result<(), ExportError> {
     // Validate before creating the temp file: a bad image leaves no filesystem trace at all.
     validate(img)?;
-    atomic_write_with(path, |file| encode_to(file, img, fmt, quality))
+    atomic_write_with(path, |file| encode_to(file, img, fmt, quality, carried))
 }
 
 /// The transaction of [`atomic_write`] around any encoder.
@@ -312,7 +339,7 @@ mod tests {
 
     fn encode(img: &RgbaImage, fmt: ExportFormat, quality: u8) -> Vec<u8> {
         let mut bytes = Vec::new();
-        encode_to(&mut bytes, img, fmt, quality).expect("encode");
+        encode_to(&mut bytes, img, fmt, quality, &Carried::default()).expect("encode");
         bytes
     }
 
@@ -489,7 +516,7 @@ mod tests {
             ExportFormat::Bmp,
         ] {
             let mut writer = FailingWriter { remaining: 32 };
-            let result = encode_to(&mut writer, &img, fmt, 90);
+            let result = encode_to(&mut writer, &img, fmt, 90, &Carried::default());
             assert!(
                 matches!(result, Err(ExportError::Encode(_) | ExportError::Io(_))),
                 "{fmt:?}: {result:?}"
@@ -504,7 +531,8 @@ mod tests {
         fs::write(&path, b"original").unwrap();
 
         for img in [RgbaImage::new(0, 4), RgbaImage::new(4, 0)] {
-            let error = atomic_write(&path, &img, ExportFormat::Png, 90).unwrap_err();
+            let error =
+                atomic_write(&path, &img, ExportFormat::Png, 90, &Carried::default()).unwrap_err();
             assert!(matches!(error, ExportError::InvalidDimensions { .. }));
             assert_eq!(fs::read(&path).unwrap(), b"original");
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -528,7 +556,8 @@ mod tests {
         // side above 16384 and returns before writing: image-webp-0.2.4/src/encoder.rs:399-401.
         // So the failure happens after atomic_write has created its temp file.
         let wide = RgbaImage::new(20_000, 1);
-        let error = atomic_write(&path, &wide, ExportFormat::Webp, 90).unwrap_err();
+        let error =
+            atomic_write(&path, &wide, ExportFormat::Webp, 90, &Carried::default()).unwrap_err();
         assert!(matches!(error, ExportError::Encode(_) | ExportError::Io(_)));
 
         assert_eq!(fs::read(&path).unwrap(), before);
@@ -581,7 +610,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("new.png");
         let img = sample(9, 7);
-        atomic_write(&path, &img, ExportFormat::Png, 90).unwrap();
+        atomic_write(&path, &img, ExportFormat::Png, 90, &Carried::default()).unwrap();
         assert_eq!(decode(&fs::read(&path).unwrap(), ImageFormat::Png), img);
         // No temp file survives a successful persist.
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -598,7 +627,7 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
 
         let img = sample(9, 7);
-        atomic_write(&path, &img, ExportFormat::Png, 90).unwrap();
+        atomic_write(&path, &img, ExportFormat::Png, 90, &Carried::default()).unwrap();
 
         assert_eq!(decode(&fs::read(&path).unwrap(), ImageFormat::Png), img);
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
@@ -610,7 +639,14 @@ mod tests {
     fn atomic_write_rejects_a_missing_parent() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("absent").join("cover.png");
-        let error = atomic_write(&path, &sample(4, 4), ExportFormat::Png, 90).unwrap_err();
+        let error = atomic_write(
+            &path,
+            &sample(4, 4),
+            ExportFormat::Png,
+            90,
+            &Carried::default(),
+        )
+        .unwrap_err();
         assert!(matches!(error, ExportError::MissingParent));
         assert!(!dir.path().join("absent").exists());
     }
@@ -626,14 +662,27 @@ mod tests {
         let link = dir.path().join("link.png");
         symlink(&real, &link).unwrap();
 
-        let error = atomic_write(&link, &sample(4, 4), ExportFormat::Png, 90).unwrap_err();
+        let error = atomic_write(
+            &link,
+            &sample(4, 4),
+            ExportFormat::Png,
+            90,
+            &Carried::default(),
+        )
+        .unwrap_err();
         assert!(matches!(error, ExportError::NotRegularFile));
         assert_eq!(fs::read(&real).unwrap(), b"original");
 
         let directory_target = dir.path().join("subdir");
         fs::create_dir(&directory_target).unwrap();
-        let error =
-            atomic_write(&directory_target, &sample(4, 4), ExportFormat::Png, 90).unwrap_err();
+        let error = atomic_write(
+            &directory_target,
+            &sample(4, 4),
+            ExportFormat::Png,
+            90,
+            &Carried::default(),
+        )
+        .unwrap_err();
         assert!(matches!(error, ExportError::NotRegularFile));
         assert!(directory_target.is_dir());
     }
@@ -659,7 +708,13 @@ mod tests {
             return;
         }
 
-        let result = atomic_write(&path, &sample(9, 9), ExportFormat::Png, 90);
+        let result = atomic_write(
+            &path,
+            &sample(9, 9),
+            ExportFormat::Png,
+            90,
+            &Carried::default(),
+        );
         fs::set_permissions(dir.path(), restore).unwrap();
 
         assert!(

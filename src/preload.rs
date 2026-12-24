@@ -1466,6 +1466,7 @@ mod tests {
                 })
                 .collect(),
             loop_mode: LoopMode::Once,
+            metadata: Arc::default(),
         }
     }
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 — unreleased
+
+- Saved PNG, JPEG, and WebP files keep their colour profile, EXIF, and XMP. The
+  orientation and size are corrected, and embedded previews are removed because
+  they could still show what was cropped away.
+- New setting "Photo details when saving": keep EXIF and XMP, or remove them
+  (camera, date, location). The colour profile always stays.
+- Pictures with a colour profile (Display P3, Adobe RGB, …) are shown in their
+  real colours, also in thumbnails, collages, and on the clipboard.
+- JPEG turns, flips, and crops along the block grid lose no quality: the stored
+  data is rearranged instead of encoded again. The save dialog says when.
+- Settings schema v5; older settings files are read as before.
+
 ## 0.4.0 — unreleased
 
 - The interface now runs on GPUI instead of egui: Vulkan/OpenGL ES on Linux,

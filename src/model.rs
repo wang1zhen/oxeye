@@ -20,6 +20,8 @@ use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageReader, Limits, R
 pub mod source;
 use source::{SourceRef, read_source_bytes};
 
+use crate::metadata::Metadata;
+
 /// Extensions the viewer advertises and lists next to the current image.
 const SUPPORTED_EXTENSIONS: [&str; 9] = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff",
@@ -76,6 +78,7 @@ pub struct LoadedMedia {
     pub source: SourceRef,
     pub frames: Vec<MediaFrame>,
     pub loop_mode: LoopMode,
+    pub metadata: Arc<Metadata>,
 }
 
 /// A decoded image and the absolute selected path it was opened from.
@@ -84,6 +87,7 @@ pub struct LoadedImage {
     #[cfg(test)]
     pub path: PathBuf,
     pub pixels: RgbaImage,
+    metadata: Metadata,
 }
 
 /// Decodes `path` into RGBA, applying its EXIF orientation.
@@ -111,7 +115,7 @@ fn load_static(absolute: &Path, encoded_limit: u64) -> Result<LoadedImage, Strin
 fn decode_static_bytes(absolute: &Path, bytes: Vec<u8>) -> Result<LoadedImage, String> {
     validate_webp_chunks(&bytes).map_err(|err| format!("{}: {err}", absolute.display()))?;
 
-    let mut reader = ImageReader::new(Cursor::new(bytes));
+    let mut reader = ImageReader::new(Cursor::new(bytes.as_slice()));
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SOURCE_SIDE);
     limits.max_image_height = Some(MAX_SOURCE_SIDE);
@@ -140,6 +144,7 @@ fn decode_static_bytes(absolute: &Path, bytes: Vec<u8>) -> Result<LoadedImage, S
         ));
     }
 
+    let metadata = Metadata::read(&mut decoder, &bytes, orientation);
     let mut image = DynamicImage::from_decoder(decoder)
         .map_err(|err| format!("cannot decode {}: {err}", absolute.display()))?;
     image.apply_orientation(orientation);
@@ -148,6 +153,7 @@ fn decode_static_bytes(absolute: &Path, bytes: Vec<u8>) -> Result<LoadedImage, S
         #[cfg(test)]
         path: absolute.to_path_buf(),
         pixels: image.into_rgba8(),
+        metadata,
     })
 }
 
@@ -255,6 +261,7 @@ fn decode_media_bytes(
         source: source.clone(),
         frames,
         loop_mode,
+        metadata: Arc::default(),
     })
 }
 
@@ -266,6 +273,7 @@ fn still_media(loaded: LoadedImage, source: SourceRef) -> LoadedMedia {
             delay: Duration::ZERO,
         }],
         loop_mode: LoopMode::Once,
+        metadata: Arc::new(loaded.metadata),
     }
 }
 
