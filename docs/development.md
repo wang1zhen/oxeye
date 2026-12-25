@@ -422,7 +422,10 @@ Status of the unreleased 1.0.0 tree (2026-12-25):
 
 - Formatting, strict Clippy, 428 tests, and the release build pass on Linux.
   Clippy also passes for Windows x64 and macOS arm64 when cross-checked.
-- CI passes on Ubuntu and Windows, including a real window and the real trash.
+- CI passes on Ubuntu, Windows, and macOS, including a real window and the real
+  trash (run 51683083568, commit `a14471f`).
+- The release dry run built and checked all four installers and wrote the store
+  files (run 51683082814). Nothing was signed; the signing steps have never run.
 - Driven with synthetic input on Xvfb, a throwaway KWin session, native Wayland,
   and Xwayland: every mode, saving through the KDE file dialogs, light and dark
   themes, 1.5x scaling, the 560 x 360 minimum window, and all three languages.
